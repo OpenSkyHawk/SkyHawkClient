@@ -7,6 +7,7 @@ import type {
   UpdateCalibration,
   UpdateCheck,
   UpdateFailure,
+  UpdateLeft,
   UpdateNote,
   UpdateState,
   UpdateStepKey,
@@ -28,8 +29,8 @@ export type RunResult =
       failure: UpdateFailure
       at: number
       retryFrom: number
-      /** What it left behind (#187): nothing written, or the board in its bootloader. */
-      after?: 'refused' | 'erased'
+      /** What it left on the board (#187); set by a flow whose target the uploader writes. */
+      after?: UpdateLeft
     }
 
 /** What a flow adds to the dialog beyond the host's own fields. */

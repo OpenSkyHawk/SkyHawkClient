@@ -66,6 +66,8 @@ export interface CockpitSideOpen {
   notResponding: boolean
   /** The USB side answered UPL_INFO this connect. */
   uploader: () => boolean
+  /** It was asked this connect, and answered nothing: no uploader. */
+  noUploader: () => boolean
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -197,8 +199,8 @@ export class CockpitSideUpdate implements UpdateFlow {
   async run(_from: number, report: StepReport): Promise<RunResult> {
     this.hooks.running(true)
     report.note?.(this.pressReset ? { kind: 'press-reset' } : { kind: 'paused' })
-    const result = await this.attempt(report).catch(
-      (): RunResult => failed({ kind: 'no-answer' }, 0)
+    const result = this.session.leaves(
+      await this.attempt(report).catch((): RunResult => failed({ kind: 'no-answer' }, 0))
     )
     this.hooks.running(false)
     this.pressReset = !result.ok && result.failure.kind === 'no-response'
@@ -216,7 +218,7 @@ export class CockpitSideUpdate implements UpdateFlow {
   private async attempt(report: StepReport): Promise<RunResult> {
     const up = this.uploader
     let info = await up.info()
-    if (!info) return failed({ kind: 'no-uploader' }, 0)
+    if (!info) return this.session.silent(this.open.noUploader())
     const watch = new FlashWatch(this, report, UPL_TARGET.bridge)
     // A flash already running (ours, from before the client lost it): never aborted (BUSY); wait
     // for its result. A board's (#175) is waited out first.
@@ -305,10 +307,15 @@ export class CockpitSideUpdate implements UpdateFlow {
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) return this.judgeFromRow(watch)
+    // The result kept may be another flash's: a board's, or an earlier one of this side's.
+    if (!watch.started || r.outcome.target !== UPL_TARGET.bridge) return this.judgeFromRow(watch)
     return this.session.outcome(r.outcome, watch, this)
   }
 
-  /** The result was lost with the USB side's power: the cockpit side's own row says what it runs. */
+  /**
+   * The result was lost (the USB side's power, or this flash was never seen to start): the cockpit
+   * side's own row says what it runs.
+   */
   private async judgeFromRow(watch: FlashWatch): Promise<RunResult> {
     const end = this.ports.now() + this.timing.rowMs
     let version = this.ports.bridgeVersion()
@@ -317,7 +324,11 @@ export class CockpitSideUpdate implements UpdateFlow {
       version = this.ports.bridgeVersion()
     }
     if (version === this.to) return { ok: true, reports: version }
-    if (version) return failed({ kind: 'interrupted' }, watch.furthest, 'refused')
+    if (version) {
+      this.session.left = 'refused' // it runs one
+      const kind = watch.started ? 'interrupted' : 'no-answer'
+      return failed({ kind }, watch.furthest, 'refused')
+    }
     // No row: written into — or maybe, with statuses missed — it waits in its bootloader; else it
     // returns to its app by itself.
     return watch.mayBeErased

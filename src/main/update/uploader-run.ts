@@ -14,7 +14,7 @@
 // result; no result at all (the USB side lost power, RAM only) → the flow's board row decides.
 import type { LogEventInput } from '@shared/events'
 import { UPL_PROTO, type UplPhaseName } from '@shared/firmware'
-import type { UpdateFailure, UpdateRefusal, UpdateStepKey } from '@shared/update'
+import type { UpdateFailure, UpdateLeft, UpdateRefusal, UpdateStepKey } from '@shared/update'
 import { checkImageFor, type ImageIdentity, type ImageWant } from './firmware-image'
 import type { RunResult, StepReport } from './update-flow'
 import type { UplInfo, UplOutcome, UplStatus } from './uploader/upl-codec'
@@ -95,12 +95,56 @@ export type Settled = { outcome: UplOutcome } | { powerCycled: true } | { left: 
 export class UploaderRun {
   /** The run lost the Gateway and waits for it: Close may leave it (`detach`). */
   private leave?: () => void
+  /**
+   * What the target holds, as far as this dialog knows: its old app (`refused` leaves it), nothing
+   * but its bootloader, or either. The flow says what it found; each run's result moves it on.
+   */
+  left: UpdateLeft = 'refused'
+  /** An attempt in this dialog may have written: a Retry can't say "nothing was written". */
+  private wrote = false
 
   constructor(
     readonly uploader: UploaderClient,
     private readonly ports: UploaderRunPorts,
     private readonly timing: UploaderRunTiming
   ) {}
+
+  /**
+   * A run's result with what it leaves on the board: a flash that wrote nothing leaves what was
+   * there before it, which after a failed write is no app at all.
+   */
+  leaves(r: RunResult): RunResult {
+    if (r.ok) {
+      this.left = 'refused'
+      return r
+    }
+    if (r.after === 'refused') return { ...r, after: this.left }
+    if (r.after) {
+      this.left = r.after
+      this.wrote = true
+      return r
+    }
+    switch (r.failure.kind) {
+      case 'wrong-version': // it runs an app: the one it reports
+        this.left = 'refused'
+        return r
+      case 'no-confirmation':
+      case 'unknown-result':
+        this.left = 'unknown'
+        this.wrote = true
+        return r
+      default: // the board was never asked
+        return this.wrote && this.left !== 'refused' ? { ...r, after: this.left } : r
+    }
+  }
+
+  /**
+   * UPL_INFO went unanswered as a run began: the Gateway isn't there, or answers nothing — unless
+   * this connect found a USB side with no uploader.
+   */
+  silent(noUploader: boolean): RunResult {
+    return failed({ kind: noUploader && this.ports.linkUp() ? 'no-uploader' : 'no-answer' }, 0)
+  }
 
   /** The run waits for a Gateway it lost: Close may leave it to finish on its own. */
   detachable(): boolean {
@@ -120,7 +164,9 @@ export class UploaderRun {
    */
   async flash(target: number, newNodeId: number, watch: FlashWatch): Promise<FlashEnd> {
     try {
-      return await this.uploader.flash(target, newNodeId, watch.status)
+      const end = await this.uploader.flash(target, newNodeId, watch.status)
+      watch.started = true
+      return end
     } catch (e) {
       if (e instanceof UplNoAnswer) return { lost: true }
       throw e
@@ -167,6 +213,7 @@ export class UploaderRun {
       if (!info) return { left: true }
       report.note?.({ kind: 'back' })
       if (info.state === 'FLASHING') {
+        watch.started = true
         end = await this.uploader.follow(watch.status)
         continue
       }
@@ -182,9 +229,11 @@ export class UploaderRun {
    */
   async join(target: number, watch: FlashWatch, report: StepReport): Promise<Settled | undefined> {
     watch.partial = true
+    watch.started = true
     const r = await this.settle(await this.uploader.follow(watch.status), watch, report)
     if (!('outcome' in r) || r.outcome.target === target) return r
     watch.partial = false
+    watch.started = false
     return undefined
   }
 
@@ -263,6 +312,11 @@ export class FlashWatch {
   erased = false
   /** Statuses may have been missed: the client was cut off, or joined a flash mid-way. */
   partial = false
+  /**
+   * The Gateway took this flash (its ACK, or it was seen flashing). Without it, the result UPL_INFO
+   * keeps may be an earlier flash's, of the same target too.
+   */
+  started = false
   private pct = 0
   /** The retry the note names (0: none yet), and whether its write is through. */
   private attempt = 0

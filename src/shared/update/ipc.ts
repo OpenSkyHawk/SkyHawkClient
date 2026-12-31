@@ -44,9 +44,15 @@ export type UpdateCheck =
   | { kind: 'uploader'; ok: boolean }
   /**
    * A board (#175): the Gateway's cockpit side is current. `first`: what to update before the board
-   * when it isn't — the cockpit side, or the USB side whose newer firmware carries it.
+   * when it isn't — the cockpit side, or the USB side whose newer firmware carries it. `manual`: the
+   * cockpit side has no bootloader, so only a programmer updates it.
    */
-  | { kind: 'cockpit-side'; ok: boolean; first?: 'cockpit' | 'usb' }
+  | { kind: 'cockpit-side'; ok: boolean; first?: 'cockpit' | 'usb' | 'manual' }
+  /**
+   * The Gateway's USB side (#175): listed only while the Gateway still flashes a board or its cockpit
+   * side with no run here (Close left it). A restart would cut that off.
+   */
+  | { kind: 'flashing'; ok: false }
   /** No calibration session is open on the Gateway: it refuses an update meanwhile. */
   | { kind: 'calibration'; ok: boolean }
   /** The image to send was built for this board (its identity block): a staged image only. */
@@ -93,6 +99,9 @@ export type UpdateNote =
 
 /** Why the board refused an image before writing it. */
 export type UpdateRefusal = 'wrong-kind' | 'wrong-id' | 'too-big'
+
+/** What a failure through the uploader left on the board (`UpdateState.after`). */
+export type UpdateLeft = 'refused' | 'erased' | 'unknown'
 
 /** Why the run stopped. Retry picks up where the failure says it safely can. */
 export type UpdateFailure =
@@ -222,10 +231,12 @@ export interface UpdateState {
   closable?: true
   failure?: UpdateFailure
   /**
-   * What a failure through the uploader left behind (#187): nothing written (`refused`), or the
-   * board waiting in its bootloader (`erased`).
+   * What a failure through the uploader left behind (#187): the board's old firmware (`refused`),
+   * the board waiting in its bootloader (`erased`), or either (`unknown`: an earlier attempt in this
+   * dialog ended without saying, #175). A Retry that writes nothing leaves what the attempt before
+   * it left.
    */
-  after?: 'refused' | 'erased'
+  after?: UpdateLeft
   /** The result: the version it reports, and what happened to its calibration. */
   done?: { reports: string; calibration?: UpdateCalibration }
   /** The DCS relay is running (the confirm check, and the done step's hint when it isn't). */

@@ -244,6 +244,13 @@ describe('update dialog words: a board (#175)', () => {
       }
     ])
     expect(failing({ kind: 'cockpit-side', ok: false, first: 'usb' })[0]!.fix).toBe('gateway-first')
+    // Nothing here can update it: the words of its row, and no button.
+    expect(failing({ kind: 'cockpit-side', ok: false, first: 'manual' })).toEqual([
+      {
+        ok: false,
+        text: 'Gateway · cockpit side: no bootloader — update it with a programmer.'
+      }
+    ])
   })
 
   it('majors: what changes and what stays, one board or several', () => {
@@ -295,8 +302,25 @@ describe('update dialog words: a board (#175)', () => {
       fail: { title: 'No response' },
       foot: 'Nothing was written. The board goes back to its old firmware within 30 s.'
     })
+    // A Retry that wrote nothing, after an attempt that did or may have.
+    for (const kind of ['no-response', 'no-bootloader', 'no-answer', 'busy'] as const) {
+      expect(fail({ kind }, 'erased').foot).toBe(
+        'Nothing else changed. The board waits in its bootloader.'
+      )
+      expect(fail({ kind }, 'unknown').foot).toBe('Check its version on the Firmware sheet.')
+    }
+    expect(fail({ kind: 'no-answer' }).foot).toBe('Nothing was written.')
     const all = [
       updateView(BOARD),
+      ...(['cockpit', 'usb', 'manual'] as const).map((first) =>
+        updateView({ ...BOARD, checks: [{ kind: 'cockpit-side', ok: false, first }] })
+      ),
+      updateView({ ...BOARD, checks: [{ kind: 'flashing', ok: false }] }),
+      updateView({
+        ...BOARD,
+        majors: { gateway: 2, change: 1, stays: [{ name: 'A', version: '1.0.0' }] }
+      }),
+      updateView({ ...BOARD, phase: 'done', done: { reports: '1.0.1' } }),
       updateView({ ...BOARD, checks: BOARD.checks.map((c) => ({ ...c, ok: false })) }),
       updateView({ ...BOARD, phase: 'run', steps: steps(1, 10) }),
       ...(
@@ -304,6 +328,11 @@ describe('update dialog words: a board (#175)', () => {
           { kind: 'no-response' },
           { kind: 'no-bootloader' },
           { kind: 'refused', why: 'wrong-id' },
+          { kind: 'refused', why: 'wrong-kind' },
+          { kind: 'refused', why: 'too-big' },
+          { kind: 'wrong-version', reported: '1.0.0' },
+          { kind: 'image', message: 'The saved image of firmware 1.0.1 is damaged.' },
+          { kind: 'unknown-result' },
           { kind: 'write-failed' },
           { kind: 'needs-firmware', lost: true },
           { kind: 'wont-start' },

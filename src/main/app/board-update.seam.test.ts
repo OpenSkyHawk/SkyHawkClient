@@ -17,6 +17,7 @@ import {
   NODE_BOOT_STATE,
   NODE_KINDS,
   UPL_STATE,
+  UPL_TARGET,
   type UplResultName
 } from '@shared/firmware'
 import type { FirmwareRow } from '@shared/nodes'
@@ -30,7 +31,7 @@ const { buildRelease, FakeGitHub } = await import('../../test-fixtures/releases'
 const { FakeUploader, FAKE_SESSION_IDLE_MS, flashSteps } =
   await import('../test-harness/fake-uploader')
 const { nodeRosterRequest } = await import('../nodes/node-status-wire')
-const { UPL_TYPE } = await import('../update/uploader/upl-codec')
+const { UPL_TYPE, encodeFlash } = await import('../update/uploader/upl-codec')
 
 const REQUEST = Buffer.from(nodeRosterRequest()).toString('latin1')
 /** PDU #3, and panel group #1 which it feeds, are in your cockpit. */
@@ -95,6 +96,10 @@ function gateway(app: Services, sim: Sim, bundle: string) {
     else after.flash(result, reported)
   }
   let roster = true
+  /** The next UPL_FLASH is lost, and the cable with it: the Gateway never sees it. */
+  let loseFlash = false
+  /** The next UPL_FLASH is taken, but the cable goes before its ACK gets back. */
+  let cutOnFlash = false
   let n = 0
   let sincePageMs = 0
   const answer = () => {
@@ -102,6 +107,13 @@ function gateway(app: Services, sim: Sim, bundle: string) {
     for (; n < out.length; n++) {
       const w = out[n]!
       if (unplugged) continue
+      if ((loseFlash || cutOnFlash) && w[4] === UPL_TYPE.UPL_FLASH && w[0] === MAGIC[0]) {
+        unplugged = true
+        if (cutOnFlash) uploader.receive(w)
+        loseFlash = cutOnFlash = false
+        app.serial.close()
+        continue
+      }
       uploader.receive(w)
       if (w.toString('latin1') === REQUEST) {
         if (roster && uploader.state !== UPL_STATE.FLASHING) {
@@ -139,6 +151,12 @@ function gateway(app: Services, sim: Sim, bundle: string) {
     plug() {
       unplugged = false
       app.serial.open()
+    },
+    loseFlash() {
+      loseFlash = true
+    },
+    cutOnFlash() {
+      cutOnFlash = true
     },
     /** Answer the roster, or lose every request. */
     roster(on: boolean) {
@@ -183,6 +201,8 @@ const check = (app: Services, kind: string) => update(app)!.checks.find((c) => c
 interface Launch {
   usb?: string
   bridge?: string
+  /** The cockpit side has a bootloader; default true. */
+  bridgeBootloader?: boolean
   pdu?: Partial<Board>
   panel?: Partial<Board>
   /** The release's version, its PDU #3 image stamped with it; default: the real 0.3.0 one. */
@@ -200,7 +220,7 @@ async function launch(o: Launch = {}) {
   await vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toHaveLength(1))
   const sim: Sim = {
     usb: o.usb ?? '0.3.0',
-    bridge: board(o.bridge ?? '0.3.0'),
+    bridge: board(o.bridge ?? '0.3.0', { bootloader: o.bridgeBootloader ?? true }),
     pdu: board('0.2.9', o.pdu),
     panel: board('0.3.0', o.panel)
   }
@@ -672,6 +692,218 @@ describe('#175 a board updated from the saved release', { timeout: 30_000 }, () 
     app.invoke(CTRL.updateClose)
     await gw.run(500)
     expect(gw.asked()).toEqual([...STAGED, 'UPL_ABORT'])
+  })
+
+  const NO_ANSWER = { steps: [{ phase: 'ENTERING_BOOT' as const }], result: 'NO_RESPONSE' as const }
+
+  it('board.retry-erased: after a failed write, a Retry that writes nothing promises no old app', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    await finish(app, gw)
+    gw.uploader.next = NO_ANSWER
+    await finish(app, gw, CTRL.updateRetry)
+    expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'erased' })
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 2), result: 'KIND_MISMATCH' }
+    await finish(app, gw, CTRL.updateRetry)
+    expect(update(app)).toMatchObject({ failure: { kind: 'refused' }, after: 'erased' })
+  })
+
+  it.each([
+    ['needs firmware', BOOT_STATE.APP_INVALID],
+    ['won’t start', BOOT_STATE.APP_UNSTABLE]
+  ])(
+    'board.retry-erased: a board that reads %s has no old app to go back to',
+    async (_n, bootState) => {
+      for (const result of ['NO_RESPONSE', 'NO_BOOTLOADER', 'TOO_BIG_FOR_BOARD'] as const) {
+        const { app, gw } = await launch({ pdu: { bootState } })
+        await open(app, gw)
+        gw.uploader.next = { steps: [{ phase: 'ENTERING_BOOT' }], result }
+        await finish(app, gw)
+        expect(update(app)).toMatchObject({ phase: 'fail', after: 'erased' })
+        app.dispose()
+      }
+    }
+  )
+
+  it('board.retry-unknown: after no confirmation, a Retry with no answer says neither', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { result: 'TIMEOUT' }
+    gw.after.flash = () => {}
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ failure: { kind: 'no-confirmation' } })
+    gw.uploader.next = NO_ANSWER
+    await finish(app, gw, CTRL.updateRetry)
+    expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'unknown' })
+  })
+
+  it('board.cockpit-manual: behind with no bootloader blocks; a USB side behind too goes first', async () => {
+    const manual = await launch({ bridge: '0.2.9', bridgeBootloader: false })
+    expect(fwRow(manual.app, 'cockpit').status).toBe('manual')
+    await open(manual.app, manual.gw)
+    expect(check(manual.app, 'cockpit-side')).toMatchObject({ ok: false, first: 'manual' })
+    expect(update(manual.app)!.canStart).toBe(false)
+    manual.app.dispose()
+
+    const both = await launch({ usb: '0.2.9', bridge: '0.2.9', bridgeBootloader: false })
+    await open(both.app, both.gw)
+    expect(check(both.app, 'cockpit-side')).toMatchObject({ ok: false, first: 'usb' })
+    both.app.dispose()
+
+    const current = await launch({ bridgeBootloader: false })
+    await open(current.app, current.gw)
+    expect(check(current.app, 'cockpit-side')).toEqual({ kind: 'cockpit-side', ok: true })
+    current.app.dispose()
+
+    // It reports no version: not known to be behind.
+    const silent = await launch({ bridge: '0.0.0', bridgeBootloader: false })
+    await open(silent.app, silent.gw)
+    expect(check(silent.app, 'cockpit-side')).toMatchObject({ ok: true })
+  })
+
+  it.each([
+    ['a board', 3],
+    ['its cockpit side', 0]
+  ])(
+    'board.usb-waits: the USB side can’t update while the Gateway flashes %s',
+    async (_n, target) => {
+      const { app, gw } = await launch({ usb: '0.2.9' })
+      expect(fwRow(app, 'usb').action).toBe('update')
+      gw.unplug()
+      await gw.run(1_000)
+      // Left flashing by a run that was closed: it carries on by itself.
+      gw.uploader.stepMs = 2_000
+      gw.uploader.state = UPL_STATE.STAGED
+      const flash = encodeFlash(target, UPL_TARGET.nodeIdKeep)
+      gw.uploader.receive(buildFrame(UPL_TYPE.UPL_FLASH, 1, flash))
+      expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+      gw.plug()
+      await gw.run(4_000)
+      app.invoke(CTRL.updateOpen, { kind: 'usb' })
+      expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+      expect(check(app, 'flashing')).toEqual({ kind: 'flashing', ok: false })
+      expect(update(app)!.canStart).toBe(false)
+      expect(fwRow(app, 'usb')).toMatchObject({ status: 'update' })
+      expect(fwRow(app, 'usb').action).toBeUndefined()
+      await gw.run(26_000, 50)
+      expect(gw.uploader.state).not.toBe(UPL_STATE.FLASHING)
+      expect(check(app, 'flashing')).toBeUndefined()
+      expect(update(app)!.canStart).toBe(true)
+      expect(fwRow(app, 'usb').action).toBe('update')
+    }
+  )
+
+  it('board.usb-waits: after a run left cut off, from the reconnect on, before the uploader is read', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    gw.unplug()
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.plug()
+    await until(gw, () => expect(fwRow(app, 'usb').status).toBe('ok'))
+    app.invoke(CTRL.updateOpen, { kind: 'usb' })
+    expect(check(app, 'link')).toEqual({ kind: 'link', ok: true })
+    expect(update(app)!.canStart).toBe(false)
+    await gw.run(3_000)
+    expect(check(app, 'flashing')).toEqual({ kind: 'flashing', ok: false })
+    await gw.run(30_000, 50)
+    expect(update(app)!.canStart).toBe(true)
+  })
+
+  it('board.usb-waits: also when only the uploader went quiet, the port still open', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    // Only the uploader goes quiet: the port stays open, so no connect reads it again.
+    const receive = gw.uploader.receive.bind(gw.uploader)
+    gw.uploader.receive = () => {}
+    await until(gw, () => expect(update(app)!.closable).toBe(true), 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.uploader.receive = receive
+    await gw.run(3_000)
+    expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+    app.invoke(CTRL.updateOpen, { kind: 'usb' })
+    expect(check(app, 'flashing')).toEqual({ kind: 'flashing', ok: false })
+  })
+
+  it('board.retry-no-link: Retry with the Gateway gone says so, and not that nothing was written', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { result: 'TIMEOUT' }
+    gw.after.flash = () => gw.roster(false)
+    const { done } = await start(app, gw)
+    await gw.run(3_000, 50)
+    gw.unplug()
+    await gw.run(14_000, 50)
+    await done
+    expect(update(app)).toMatchObject({ failure: { kind: 'no-confirmation' } })
+    await finish(app, gw, CTRL.updateRetry)
+    expect(update(app)).toMatchObject({ failure: { kind: 'no-answer' }, after: 'unknown' })
+  })
+
+  it('board.stale-ok: an earlier OK for this board isn’t this run’s, its UPL_FLASH lost', async () => {
+    const { app, gw, sim } = await launch()
+    await open(app, gw)
+    await finish(app, gw)
+    expect(update(app)?.phase).toBe('done')
+    app.invoke(CTRL.updateClose)
+    sim.pdu = board('0.2.9') // back on old firmware, by a programmer say; the Gateway keeps its OK
+    await gw.run(6_000, 100)
+    await open(app, gw)
+    gw.loseFlash()
+    const done = app.invoke(CTRL.updateStart)
+    await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+    gw.plug()
+    await gw.run(16_000, 50)
+    await done
+    expect(update(app)).toMatchObject({
+      phase: 'fail',
+      failure: { kind: 'no-answer' },
+      after: 'refused'
+    })
+  })
+
+  it('board.stale-ok: a board’s kept OK isn’t the cockpit side’s, its UPL_FLASH lost', async () => {
+    const { app, gw, sim } = await launch()
+    await open(app, gw)
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    sim.bridge = board('0.2.9')
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)!.canStart).toBe(true)
+    gw.loseFlash()
+    const done = app.invoke(CTRL.updateStart)
+    await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+    gw.plug()
+    await gw.run(16_000, 50)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: 'no-answer' } })
+  })
+
+  it('board.stale-ok: a flash that ran with its ACK lost still ends as done', async () => {
+    for (const awayMs of [1_000, 24_000]) {
+      const { app, gw } = await launch()
+      await open(app, gw)
+      gw.uploader.stepMs = 1_000
+      gw.cutOnFlash()
+      const done = app.invoke(CTRL.updateStart)
+      await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+      await gw.run(awayMs, 100)
+      gw.plug()
+      await gw.run(20_000, 50)
+      await done
+      expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+      app.dispose()
+    }
   })
 
   it('board.majors: another major than the Gateway asks for I understand', async () => {

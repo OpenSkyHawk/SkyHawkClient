@@ -43,7 +43,13 @@ import type {
 import { adoptRows } from './adopt'
 import { cockpitAttention, strayFlag, strayNew } from './attention'
 import { cockpitBand, totalWatts } from './band'
-import { firmwareBanner, firmwareSheet, type FirmwareInputs } from './firmware-sheet'
+import {
+  firmwareBanner,
+  firmwareSheet,
+  gatewayFirst,
+  type FirmwareInputs,
+  type GatewayFirst
+} from './firmware-sheet'
 import { boardZones } from '../power-zone'
 import { boardOpens, cockpitMembers } from './members'
 import { boardPanels, zoneChoices } from './panels'
@@ -53,7 +59,8 @@ import { nodesSummary, overviewSummary } from './summaries'
 import { whileUpdating } from './updating'
 import { nodeViews } from './views'
 
-export type { FirmwareInputs }
+export { gatewayFirst }
+export type { FirmwareInputs, GatewayFirst }
 
 export interface CockpitSnapshotInput {
   /** The node model as last pushed (`nodes:model`); undefined before the first. */

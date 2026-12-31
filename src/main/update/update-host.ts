@@ -214,7 +214,10 @@ export class UpdateHost {
       phase: o.phase,
       checks,
       ack: o.ack,
-      canStart: checks.every((c) => c.ok) && ((!view.halves && !view.majors) || o.ack),
+      canStart:
+        checks.every((c) => c.ok) &&
+        ((!view.halves && !view.majors) || o.ack) &&
+        !(flow.target.kind === 'usb' && this.cockpit?.flashing() === 'unread'),
       estimateSec: flow.estimateSec,
       steps,
       pct:
@@ -288,7 +291,8 @@ export class UpdateHost {
       linkUp: () => this.deps.linkUp(),
       drives: () => this.drives,
       release: () => this.deps.release(),
-      cockpitMajor: () => this.deps.cockpitMajor()
+      cockpitMajor: () => this.deps.cockpitMajor(),
+      flashing: () => this.cockpit?.flashing() === 'yes'
     })
   }
 
@@ -327,6 +331,7 @@ export class UpdateHost {
       if (!o.flow.detachable?.()) return
       o.flow.detach?.()
       this.open = undefined
+      this.cockpit?.leftRunning()
       this.watchDrives()
       this.push()
       return

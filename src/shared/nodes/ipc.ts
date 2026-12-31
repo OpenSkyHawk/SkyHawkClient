@@ -512,6 +512,9 @@ export const BOOT_CHIP: Record<BootTrouble, string> = {
   'wont-start': 'WON’T START'
 }
 
+/** A board only a programmer updates: the Firmware sheet's line, and what blocks a board's update. */
+export const NO_BOOTLOADER = 'no bootloader — update it with a programmer'
+
 export interface AttentionItem {
   key: string
   nodeId: number

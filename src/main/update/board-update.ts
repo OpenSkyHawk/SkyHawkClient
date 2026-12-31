@@ -59,8 +59,11 @@ export interface BoardPorts {
   wholeRosterSince(t: number): boolean
   /** Ask for the roster now, ahead of its poll. */
   askRoster(): void
-  /** What the Gateway must update before a board: its cockpit side, or the USB side carrying it. */
-  gatewayFirst(): 'cockpit' | 'usb' | undefined
+  /**
+   * What the Gateway must update before a board: its cockpit side (`manual`: it has no bootloader,
+   * so only a programmer can), or the USB side carrying it.
+   */
+  gatewayFirst(): 'cockpit' | 'usb' | 'manual' | undefined
   /** The Gateway's major, from its cockpit side's row. */
   gatewayMajor(): number | undefined
   /** The other boards on the bus on another major than the Gateway. */
@@ -95,6 +98,8 @@ export interface BoardOpen {
   release: ReleaseTarget
   /** The USB side answered UPL_INFO this connect. */
   uploader: () => boolean
+  /** It was asked this connect, and answered nothing: no uploader. */
+  noUploader: () => boolean
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -128,6 +133,7 @@ export class BoardUpdate implements UpdateFlow {
     this.to = open.release.version
     this.timing = { ...TIMING, ...timing }
     this.session = new UploaderRun(uploader, ports, this.timing)
+    if (open.board.boot) this.session.left = 'erased'
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -208,10 +214,15 @@ export class BoardUpdate implements UpdateFlow {
 
   async run(_from: number, report: StepReport): Promise<RunResult> {
     this.running(true)
+    // Its bootloader holds it by now, whatever it ran when the dialog opened.
+    const state = (this.boards.row(this.nodeId)?.bootState ?? 0) & ~NODE_BOOT_STATE.UPDATING
+    if (state === BOOT_STATE.APP_INVALID || state === BOOT_STATE.APP_UNSTABLE) {
+      this.session.left = 'erased'
+    }
     try {
-      return await this.attempt(report)
-    } catch {
-      return failed({ kind: 'no-answer' }, 0)
+      return this.session.leaves(
+        await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
+      )
     } finally {
       this.running(false)
     }
@@ -250,7 +261,7 @@ export class BoardUpdate implements UpdateFlow {
 
   private async attempt(report: StepReport): Promise<RunResult> {
     let info = await this.uploader.info()
-    if (!info) return failed({ kind: 'no-uploader' }, 0)
+    if (!info) return this.session.silent(this.open.noUploader())
     const watch = new FlashWatch(this, report, this.nodeId)
     // A flash already runs: this board's, left when the client was cut off, is joined; another
     // target's is waited out. Neither can be aborted (BUSY).
@@ -307,7 +318,8 @@ export class BoardUpdate implements UpdateFlow {
       this.ours = false // the staged image was in RAM too
       return this.judge('lost', watch)
     }
-    // Another board's result, kept from before: this one's flash never started, or its result went.
+    // This flash was never seen to start: the result kept may be an earlier one, this board's too.
+    if (!watch.started) return this.judge('unseen', watch)
     if (r.outcome.target !== this.nodeId) return this.judge('lost', watch)
     if (r.outcome.result === 'TIMEOUT') return this.judge('timeout', watch)
     if (r.outcome.result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
@@ -320,7 +332,10 @@ export class BoardUpdate implements UpdateFlow {
    * *updating*, is waited for. Ends by itself: no such roster in `rosterMs`, or the link gone that
    * long, is *No confirmation*.
    */
-  private async judge(why: 'timeout' | 'mismatch' | 'lost', watch: FlashWatch): Promise<RunResult> {
+  private async judge(
+    why: 'timeout' | 'mismatch' | 'lost' | 'unseen',
+    watch: FlashWatch
+  ): Promise<RunResult> {
     const since = this.ports.now()
     const at = watch.furthest
     this.boards.askRoster()
@@ -337,6 +352,9 @@ export class BoardUpdate implements UpdateFlow {
         const lost = why === 'lost' && { lost: true as const }
         return failed({ kind: 'needs-firmware', ...lost }, at, 'erased')
       }
+      if (app && (why === 'lost' || why === 'unseen')) this.session.left = 'refused' // it runs one
+      // UPL_FLASH never reached the Gateway, as far as the board shows.
+      if (why === 'unseen') return failed({ kind: 'no-answer' }, at, 'refused')
       // Still its old app, or waiting in its bootloader to go back to it: nothing was written.
       if (why === 'lost') return failed({ kind: 'interrupted' }, at, 'refused')
       if (why === 'mismatch' && app && row.version) {

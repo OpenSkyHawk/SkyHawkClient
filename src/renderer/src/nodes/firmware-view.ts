@@ -3,6 +3,7 @@
 // this only words them, as the design's `fwInfo` table draws them (CockpitMap.dc.html:837-850).
 import {
   BOOT_CHIP,
+  NO_BOOTLOADER,
   type BoardPanel,
   type FirmwareBanner,
   type FirmwareRow,
@@ -76,7 +77,7 @@ function sub(r: FirmwareRow, target: string | undefined): string {
     case 'not-reported':
       return r.notReported ? 'version not reported' : ''
     case 'manual':
-      return `${v} · no bootloader — update it with a programmer`
+      return `${v} · ${NO_BOOTLOADER}`
     case 'mismatch':
       return `${v} · the Gateway is on ${r.gatewayMajor}.x`
     case 'custom':

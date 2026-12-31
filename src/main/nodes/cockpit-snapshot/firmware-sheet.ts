@@ -44,6 +44,8 @@ export interface FirmwareInputs {
   cockpitUpdating?: { from?: string; to: string }
   /** An update of a board runs (#175): which, from and to. */
   boardUpdating?: { nodeId: number; from?: string; to: string }
+  /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
+  flashing?: true
 }
 
 const text = (v: FirmwareVersion): string => `${v.major}.${v.minor}.${v.patch}`
@@ -98,7 +100,7 @@ function usbRow(live: boolean, f: FirmwareInputs): FirmwareRow {
     ...base,
     version,
     status,
-    ...(status === 'update' && { action: 'update' as const })
+    ...(status === 'update' && !f.flashing && { action: 'update' as const })
   })
 }
 
@@ -130,7 +132,13 @@ function cockpitRow(live: boolean, device: DeviceStatus, f: FirmwareInputs): Fir
   if (!fw.version) return row({ ...base, status: 'not-reported', notReported: true })
   const version = text(fw.version)
   if (fw.noBootloader) return row({ ...base, version, status: 'manual' })
-  const usbBehind = !!f.release && !!f.usb && f.release.compare(text(f.usb)) < 0
+  const usbBehind = isUsbBehind(f)
+  // *usb-first* opens the USB side's update, which waits for a flash still running.
+  const action = !usbBehind
+    ? { action: 'update' as const }
+    : f.flashing
+      ? {}
+      : { action: 'usb-first' as const }
   if (!bundled) {
     const status = againstRelease(version, f.release, { nodeId: 0 })
     return row({
@@ -138,9 +146,7 @@ function cockpitRow(live: boolean, device: DeviceStatus, f: FirmwareInputs): Fir
       version,
       status,
       ...(f.release && { to: f.release.version }),
-      ...(status === 'update' && {
-        action: usbBehind ? ('usb-first' as const) : ('update' as const)
-      })
+      ...(status === 'update' && action)
     })
   }
   // The bundle is the target; behind the release, the USB side updates first and brings a newer one.
@@ -152,8 +158,36 @@ function cockpitRow(live: boolean, device: DeviceStatus, f: FirmwareInputs): Fir
     status,
     to: usbBehind ? f.release!.version : bundled,
     bundled: true,
-    ...(status === 'update' && { action: usbBehind ? ('usb-first' as const) : ('update' as const) })
+    ...(status === 'update' && action)
   })
+}
+
+/** What the Gateway updates before any board (gatewayFirst). */
+export type GatewayFirst = 'cockpit' | 'usb' | 'manual'
+
+const isUsbBehind = (f: FirmwareInputs) =>
+  !!f.release && !!f.usb && f.release.compare(text(f.usb)) < 0
+
+/**
+ * What the Gateway updates before any board (#175): the boards' updates go through its cockpit
+ * side. Its USB side when that is behind too, since its newer firmware carries the cockpit side's;
+ * `manual` when the cockpit side is behind with no bootloader. Undefined: current, or not known.
+ */
+export function gatewayFirst(
+  live: boolean,
+  device: DeviceStatus,
+  f: FirmwareInputs
+): GatewayFirst | undefined {
+  const fw = device.gateway?.firmware
+  if (!live || !fw?.version || device.gateway?.cockpitSide) return undefined
+  const version = text(fw.version)
+  const bundled = f.bridge?.bundled
+  const behind = bundled
+    ? isUsbBehind(f) || compareText(version, bundled) < 0
+    : againstRelease(version, f.release, { nodeId: 0 }) === 'update'
+  if (!behind) return undefined
+  if (isUsbBehind(f)) return 'usb'
+  return fw.noBootloader ? 'manual' : 'cockpit'
 }
 
 /** `x.y.z` against `x.y.z`: negative when `a` is older. */

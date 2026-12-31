@@ -86,6 +86,7 @@ import {
   type MappingFileIO
 } from './mapping-store'
 import { CockpitSnapshotHost } from './cockpit-host'
+import type { GatewayFirst } from './cockpit-snapshot'
 import { MappingSequences } from './mapping-sequence'
 
 /** Port: the debug log, handed in by app (debug.log lives in app). */
@@ -139,6 +140,8 @@ export interface CockpitSideInput {
   bundled?: string
   updating?: { from?: string; to: string }
   board?: { nodeId: number; from?: string; to: string }
+  /** The Gateway flashes something no run follows: its USB side isn't offered an update. */
+  flashing?: true
   quiet: boolean
 }
 
@@ -331,7 +334,8 @@ export class NodeHub implements NodeLineSink {
     this.cockpit.firmwareChanged({
       bridge: { uploader: s.uploader, ...(s.bundled && { bundled: s.bundled }) },
       cockpitUpdating: s.updating,
-      boardUpdating: s.board
+      boardUpdating: s.board,
+      flashing: s.flashing
     })
   }
 
@@ -375,13 +379,11 @@ export class NodeHub implements NodeLineSink {
   }
 
   /**
-   * What the Gateway updates before any board, from the sheet's cockpit-side row: its cockpit side,
-   * or its USB side when that one's newer firmware carries it.
+   * What the Gateway updates before any board: the Firmware sheet's rule (firmware-sheet's
+   * gatewayFirst).
    */
-  gatewayFirst(): 'cockpit' | 'usb' | undefined {
-    const row = this.cockpit.state().firmware.rows.find((r) => r.side === 'cockpit')
-    if (row?.status !== 'update') return undefined
-    return row.action === 'usb-first' ? 'usb' : 'cockpit'
+  gatewayFirst(): GatewayFirst | undefined {
+    return this.cockpit.gatewayFirst()
   }
 
   /** The boards in your cockpit, on the bus now, on another major than the Gateway (#171). */

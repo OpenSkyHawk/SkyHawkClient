@@ -4,11 +4,12 @@
 // path, its notes and footers; a board's, #175). Copy never names the transport.
 import { BOOT, UPL_PROTO } from '@shared/firmware'
 import { aboutSeconds } from '@shared/format'
-import { BOOT_CHIP } from '@shared/nodes'
+import { BOOT_CHIP, NO_BOOTLOADER } from '@shared/nodes'
 import type {
   UpdateCalibration,
   UpdateCheck,
   UpdateFailure,
+  UpdateLeft,
   UpdateMajors,
   UpdateNote,
   UpdateRefusal,
@@ -31,7 +32,7 @@ const KIND = { pdu: 'PDU', panel: 'Panel group' } as const
 
 /**
  * A check as drawn, or undefined for one the dialog lists only when it fails (the uploader, the
- * cockpit side behind).
+ * cockpit side behind, a flash still running).
  */
 function checkView(c: UpdateCheck, s: UpdateState): CheckView | undefined {
   const node = s.target.kind === 'node'
@@ -90,6 +91,8 @@ function checkView(c: UpdateCheck, s: UpdateState): CheckView | undefined {
           }
     case 'cockpit-side':
       if (c.ok) return undefined
+      if (c.first === 'manual')
+        return { ok: false, text: `Gateway · cockpit side: ${NO_BOOTLOADER}.` }
       return c.first === 'usb'
         ? {
             ok: false,
@@ -101,6 +104,11 @@ function checkView(c: UpdateCheck, s: UpdateState): CheckView | undefined {
             text: 'Update the Gateway’s cockpit side first — it’s behind its USB side.',
             fix: 'cockpit-first'
           }
+    case 'flashing':
+      return {
+        ok: false,
+        text: 'The Gateway is still finishing another update — wait until it’s done.'
+      }
     case 'calibration':
       return c.ok
         ? { ok: true, text: 'No calibration session open' }
@@ -193,8 +201,11 @@ const REFUSED: Record<UpdateRefusal, { title: string; text: string }> = {
   'too-big': { title: 'Refused — too big', text: 'the image doesn’t fit this board’s flash.' }
 }
 
+const CHECK_VERSION = 'Check its version on the Firmware sheet.'
+
 /** What a failure through the uploader left: nothing written, or the board in its bootloader. */
-function leftText(after: 'refused' | 'erased', node: boolean): string {
+function leftText(after: UpdateLeft, node: boolean): string {
+  if (after === 'unknown') return CHECK_VERSION
   if (after === 'refused')
     return `Nothing was written. The board goes back to its old firmware within ${SETTLE_S} s.`
   return node
@@ -215,12 +226,14 @@ function failView(
 ): { title: string; text: string; foot: string } {
   const node = target.kind === 'node'
   const left = after ? leftText(after, node) : ''
+  // An attempt that never reached the board: what an earlier one in this dialog left, if it wrote.
+  const nothing = after && after !== 'refused' ? left : 'Nothing was written.'
   switch (f.kind) {
     case 'image':
       return {
         title: 'Firmware not available',
         text: f.message.charAt(0).toLowerCase() + f.message.slice(1),
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-drive':
       return {
@@ -270,7 +283,7 @@ function failView(
       return {
         title: 'No response',
         text: 'click Retry, then press the reset button on the Gateway board while it tries again. If nothing happens within a few seconds, press it again. Check the cockpit is powered.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-bootloader':
       return {
@@ -290,7 +303,7 @@ function failView(
       return {
         title: 'No confirmation',
         text: 'it didn’t report its new version after the update.',
-        foot: 'Check its version on the Firmware sheet.'
+        foot: CHECK_VERSION
       }
     case 'not-responding':
       return {
@@ -320,7 +333,7 @@ function failView(
       return {
         title: 'Calibration session open',
         text: 'the Gateway refuses an update while a calibration session is open. Finish or cancel it, then Retry.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-uploader':
       return {
@@ -328,13 +341,13 @@ function failView(
         text: node
           ? 'the Gateway needs newer firmware to update boards — update the Gateway first.'
           : 'the Gateway’s USB side needs newer firmware to update its cockpit side — update the USB side first.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-answer':
       return {
         title: 'No answer',
         text: 'the Gateway didn’t answer. Check it’s connected, then Retry.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'unknown-result':
       return {

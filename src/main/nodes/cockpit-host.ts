@@ -16,7 +16,14 @@ import {
   type NodeRegistryInfo,
   type NodeTelemSnapshot
 } from '@shared/nodes'
-import { buildCockpitSnapshot, sessionPeakW, type FirmwareInputs } from './cockpit-snapshot'
+import { isLinkUp } from '../gateway'
+import {
+  buildCockpitSnapshot,
+  gatewayFirst,
+  sessionPeakW,
+  type FirmwareInputs,
+  type GatewayFirst
+} from './cockpit-snapshot'
 
 /** The renderer's stray timer fired this long after `nextAt` (the Cockpit tab's, before R3.2). */
 export const STRAY_RECHECK_MS = 50
@@ -95,6 +102,12 @@ export class CockpitSnapshotHost {
   firmwareChanged(patch: Partial<FirmwareInputs>, publish = true): void {
     this.firmware = { ...this.firmware, ...patch }
     if (publish) this.publish()
+  }
+
+  /** What the Gateway updates before any board (#175), from the same inputs as the sheet. */
+  gatewayFirst(): GatewayFirst | undefined {
+    const device = this.source.device()
+    return gatewayFirst(isLinkUp(device.state), device, this.firmware)
   }
 
   /** `device:status` went out: the link's state or the Gateway's health changed. */

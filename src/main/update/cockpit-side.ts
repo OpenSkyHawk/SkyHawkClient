@@ -31,6 +31,8 @@ export interface CockpitSideState {
   updating?: { from?: string; to: string }
   /** A board's update runs (#175): that board reads *updating*, the others stay as they are. */
   board?: { nodeId: number; from?: string; to: string }
+  /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
+  flashing?: true
   /** Its silence is expected now (a flash runs, or it returns to its app): not news. */
   quiet: boolean
 }
@@ -51,6 +53,8 @@ export interface CockpitSideDeps extends CockpitSidePorts {
 
 /** How often a flash no run here follows is looked at. Not a firmware value. */
 const ELSEWHERE_MS = 2_000
+/** Looks in a row with no answer before it is taken to have ended (one lost answer isn't that). */
+const ELSEWHERE_MISSES = 3
 
 export class CockpitSide {
   readonly uploader: UploaderClient
@@ -62,6 +66,8 @@ export class CockpitSide {
   private settleTimer?: ReturnType<typeof setTimeout>
   /** The Gateway flashes something no run here follows: looked at again until it ends. */
   private elsewhere?: ReturnType<typeof setTimeout>
+  /** A run was closed with its flash running; until a read says it ended. */
+  private left = false
   private last = ''
   /** Rises with each connect: a read that lands after the link went is dropped. */
   private connect = 0
@@ -107,7 +113,7 @@ export class CockpitSide {
   async probe(): Promise<boolean> {
     if (!this.info) return false
     const info = await this.uploader.info().catch(() => undefined)
-    this.lookElsewhere(info)
+    if (info) this.lookElsewhere(info)
     this.publish()
     return info !== undefined
   }
@@ -116,9 +122,11 @@ export class CockpitSide {
    * The Gateway flashes while no run here follows it (Close left it to finish on its own, #187): it
    * answers no roster request until that ends, so its cockpit side's silence is expected.
    */
-  private lookElsewhere(info: UplInfo | undefined): void {
+  private lookElsewhere(info: UplInfo | undefined, misses = 0): void {
     this.notElsewhere()
-    if (info?.state !== 'FLASHING' || this.updating || this.board) return
+    const over = info ? info.state !== 'FLASHING' : !misses || misses >= ELSEWHERE_MISSES
+    if (over) this.left = false
+    if (over || this.updating || this.board) return
     const n = this.connect
     this.elsewhere = setTimeout(() => {
       void this.uploader
@@ -126,10 +134,31 @@ export class CockpitSide {
         .catch(() => undefined)
         .then((now) => {
           if (n !== this.connect) return
-          this.lookElsewhere(now)
+          this.lookElsewhere(now, now ? 0 : misses + 1)
           this.publish()
         })
     }, ELSEWHERE_MS)
+  }
+
+  /**
+   * A run closed while cut off, its flash left to the Gateway. With the link still up no connect
+   * will read the uploader again, so it is looked at from here.
+   */
+  leftRunning(): void {
+    this.left = true
+    this.updating = undefined
+    this.board = undefined
+    if (this.deps.linkUp()) this.lookElsewhere(undefined, 1)
+    this.publish()
+  }
+
+  /**
+   * The USB side must not restart: the Gateway flashes something no run here follows, or a run
+   * here was left and this connect hasn't read yet whether its flash has ended.
+   */
+  flashing(): 'yes' | 'unread' | 'no' {
+    if (this.elsewhere) return 'yes'
+    return this.left && this.info === undefined && this.deps.linkUp() ? 'unread' : 'no'
   }
 
   private notElsewhere(): void {
@@ -153,7 +182,8 @@ export class CockpitSide {
         ...(release && { release }),
         ...(this.usb && { usb: this.usb }),
         notResponding: this.deps.notResponding(),
-        uploader: () => !!this.info
+        uploader: () => !!this.info,
+        noUploader: () => this.info === null
       },
       this.uploader,
       this.deps,
@@ -179,7 +209,13 @@ export class CockpitSide {
     if (!boards || !board || !release?.hasImage({ nodeId })) return undefined
     const from = board.boot ? undefined : board.version
     return new BoardUpdate(
-      { nodeId, board, release, uploader: () => !!this.info },
+      {
+        nodeId,
+        board,
+        release,
+        uploader: () => !!this.info,
+        noUploader: () => this.info === null
+      },
       this.uploader,
       this.deps,
       boards,
@@ -232,6 +268,7 @@ export class CockpitSide {
       ...(bundled && { bundled }),
       ...(this.updating && { updating: this.updating }),
       ...(this.board && { board: this.board }),
+      ...(this.elsewhere && { flashing: true as const }),
       quiet: !!this.updating || !!this.board || !!this.settleTimer || !!this.elsewhere
     }
   }
