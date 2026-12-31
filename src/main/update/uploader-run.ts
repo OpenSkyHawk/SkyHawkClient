@@ -16,6 +16,7 @@ import type { LogEventInput } from '@shared/events'
 import { UPL_PROTO, type UplPhaseName } from '@shared/firmware'
 import type { UpdateFailure, UpdateLeft, UpdateRefusal, UpdateStepKey } from '@shared/update'
 import { checkImageFor, type ImageIdentity, type ImageWant } from './firmware-image'
+import { InstallProof } from './install-proof'
 import type { LeftMemory } from './left-behind'
 import type { RunResult, StepReport } from './update-flow'
 import type { UplInfo, UplOutcome, UplStatus } from './uploader/upl-codec'
@@ -120,6 +121,8 @@ export class UploaderRun {
    * but its bootloader, or either. The flow says what it found; each run's result moves it on.
    */
   left: UpdateLeft = 'refused'
+  /** What says this update installed the version found on the target. */
+  readonly proof = new InstallProof()
   /** An attempt in this dialog may have written: a Retry can't say "nothing was written". */
   private wrote = false
   /** The run sent its own UPL_FLASH: what it leaves running is that, not a flash it waited for. */
@@ -144,10 +147,10 @@ export class UploaderRun {
 
   /**
    * A run ended: its result with what it leaves on the board, which the next dialog starts from.
-   * `written`: this run's image is known to have gone in, not only that it may have.
    */
-  leaves(r: RunResult, written = false): RunResult {
+  leaves(r: RunResult): RunResult {
     const result = this.withLeft(r)
+    const { written } = this.proof
     if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left, this.to, written)
     this.sent = false
     return result
@@ -291,10 +294,41 @@ export class UploaderRun {
   }
 
   /**
+   * A flash already runs as the run starts; none can be aborted (BUSY). This target's, left when the
+   * client was cut off, is joined: its end is this run's. Another target's is waited out, and so is
+   * this target's when it installs another version (#177): then undefined, and the run starts its
+   * own. `running`: the version the flash left on this target installs; absent: not known.
+   */
+  async joinRunning(
+    target: number,
+    running: string | undefined,
+    flow: { steps(): readonly UpdateStepKey[] },
+    report: StepReport
+  ): Promise<{ end: Settled; watch: FlashWatch } | undefined> {
+    const other = running !== undefined && running !== this.to
+    // Another version's progress isn't this run's: only its notes show.
+    const watch = new FlashWatch(flow, other ? { ...report, step() {}, pct() {} } : report, target)
+    const end = await this.join(target, watch, report)
+    if (!end) return undefined
+    const o = 'outcome' in end ? end.outcome : undefined
+    const ok = o?.result === 'OK'
+    if ('left' in end || (ok && o?.fw === this.to) || (running === this.to && !ok)) {
+      return { end, watch }
+    }
+    // Another version's, or one nothing here knows (started before the client was) that didn't end
+    // on this one: its result isn't this run's.
+    this.waitedOut(end)
+    this.proof.noApp = this.left === 'erased' && (this.proof.noApp || watch.oldAppGone)
+    if (ok) this.proof.ranOther = true
+    report.note?.(undefined)
+    return undefined
+  }
+
+  /**
    * A flash of another version on this run's own target was waited out (#177): what it left there,
    * which this run starts from.
    */
-  waitedOut(s: Settled): void {
+  private waitedOut(s: Settled): void {
     const result = 'outcome' in s ? s.outcome.result : undefined
     if (result === 'NO_RESPONSE' || result === 'NO_BOOTLOADER') return // it never reached the board
     this.left =

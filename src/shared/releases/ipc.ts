@@ -52,6 +52,9 @@ export interface CachedVersion {
   bytes: number
 }
 
+/** Whose image: the Gateway's USB side's, or a NODE_ID's (0: its cockpit side's). */
+export type ImageOf = { side: 'usb' } | { nodeId: number }
+
 /**
  * The release the Firmware sheet compares every board with (#173): main-side only, never pushed.
  * `Releases.target()` answers it with releases' own rules (the version order, `imageFor`); app hands
@@ -63,7 +66,7 @@ export interface ReleaseTarget {
   /** A reported `x.y.z` against `version`: negative when older, 0 when the same. */
   compare(reported: string): number
   /** The release has an image for the Gateway's USB side, or for this NODE_ID. */
-  hasImage(of: { side: 'usb' } | { nodeId: number }): boolean
+  hasImage(of: ImageOf): boolean
 }
 
 /** A release a manual install lists (#177). */
@@ -79,13 +82,18 @@ export interface InstallChoice {
 
 /**
  * The releases a manual install can pick from (#177): main-side only, never pushed. App hands it to
- * the Cockpit snapshot, which lists each board's own.
+ * the Cockpit snapshot, which lists each board's and each Gateway side's own.
  */
 export interface SavedReleases {
   /** The saved ones, newest first; then those on a major too new for this client, saved or not. */
   versions: InstallChoice[]
-  /** The saved release has an app image for this NODE_ID: its manifest only, never a file read. */
-  hasImage(version: string, nodeId: number): boolean
+  /** The saved release has an image for it: its manifest only, never a file read. */
+  hasImage(version: string, of: ImageOf): boolean
+  /**
+   * The versions the Gateway's USB side can be set to: with one that isn't `findable` this client
+   * couldn't find the Gateway afterwards. `lostUpTo`: the newest of those.
+   */
+  usbSide: { findable(version: string): boolean; lostUpTo: string }
 }
 
 /** `releases:state`: everything the firmware-update surfaces show about releases. */

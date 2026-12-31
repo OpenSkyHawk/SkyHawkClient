@@ -9,7 +9,7 @@
 // so a slow start reads TIMEOUT and a late row VERSION_MISMATCH while the new firmware runs; and a
 // USB side that lost power lost the result. Each of those is judged from the board's own row in the
 // first whole roster asked for after it — with a limit, so a run always ends. Where the row named
-// this version before the run, naming it afterwards proves nothing (#177, `installed`).
+// this version before the run, naming it afterwards proves nothing (#177, install-proof.ts).
 //
 // A version picked by hand (#177) is the same update, to that saved release: only the Gateway's
 // checks differ (`picked`).
@@ -76,8 +76,8 @@ export interface BoardPorts {
   gatewayFirst(picked: boolean): 'cockpit' | 'usb' | 'manual' | undefined
   /** The Gateway's major, from its cockpit side's row. */
   gatewayMajor(): number | undefined
-  /** The other boards on the bus on another major than the Gateway. */
-  offMajor(exceptNodeId: number): { name: string; version: string }[]
+  /** The other boards on the bus on another major than `major`, the Gateway's. */
+  offMajor(major: number, exceptNodeId: number): { name: string; version: string }[]
 }
 
 /** The rest of what the run needs, the same as the cockpit side's. */
@@ -133,12 +133,6 @@ export class BoardUpdate implements UpdateFlow {
   /** The saved image, read and checked once: its bytes and identity, or why not. */
   private image?: ReadImage
   private readonly session: UploaderRun
-  /** It ran another version than `to` before this dialog wrote anything. */
-  private ranOther: boolean
-  /** It held no app as this attempt began (*needs firmware*). */
-  private noApp = false
-  /** This attempt's image is known to have gone in: past the erase, or as its result says. */
-  private written = false
 
   constructor(
     private readonly open: BoardOpen,
@@ -163,7 +157,7 @@ export class BoardUpdate implements UpdateFlow {
     const wontStart =
       open.board.boot === 'wont-start' ||
       (!runs && ((row?.bootState ?? 0) & ~NODE_BOOT_STATE.UPDATING) === BOOT_STATE.APP_UNSTABLE)
-    this.ranOther = !wontStart && before !== undefined && before !== this.to
+    this.session.proof.ranOther = !wontStart && before !== undefined && before !== this.to
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -250,11 +244,10 @@ export class BoardUpdate implements UpdateFlow {
     if (state === BOOT_STATE.APP_INVALID || state === BOOT_STATE.APP_UNSTABLE) {
       this.session.left = 'erased'
     }
-    this.noApp = state === BOOT_STATE.APP_INVALID && !this.open.memory.known?.runs
-    this.written = false
+    this.session.proof.begin(state === BOOT_STATE.APP_INVALID && !this.open.memory.known?.runs)
     try {
       const r = await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
-      return this.session.leaves(r, this.written)
+      return this.session.leaves(r)
     } finally {
       this.running(false)
     }
@@ -273,7 +266,7 @@ export class BoardUpdate implements UpdateFlow {
     const gateway = this.boards.gatewayMajor()
     if (gateway === undefined) return undefined
     const change = major(this.to) === gateway ? undefined : major(this.to)
-    const stays = this.boards.offMajor(this.nodeId)
+    const stays = this.boards.offMajor(gateway, this.nodeId)
     if (change === undefined && !stays.length) return undefined
     return { gateway, ...(change !== undefined && { change }), ...(stays.length && { stays }) }
   }
@@ -294,30 +287,15 @@ export class BoardUpdate implements UpdateFlow {
   private async attempt(report: StepReport): Promise<RunResult> {
     let info = await this.uploader.info()
     if (!info) return this.session.silent(this.open.noUploader())
-    let watch = new FlashWatch(this, report, this.nodeId)
-    // A flash already runs: this board's, left when the client was cut off, is joined; another
-    // target's is waited out, and so is this board's when it installs another version (#177).
-    // None can be aborted (BUSY).
     if (info.state === 'FLASHING') {
-      const running = this.open.leftFlash()
-      const other = running !== undefined && running !== this.to
-      // Another version's progress isn't this run's: only its notes show.
-      if (other) watch = new FlashWatch(this, { ...report, step() {}, pct() {} }, this.nodeId)
-      const joined = await this.session.join(this.nodeId, watch, report)
-      if (joined) {
-        const ok = 'outcome' in joined && joined.outcome.result === 'OK'
-        if ('left' in joined || this.isOk(joined) || (running === this.to && !ok)) {
-          return this.conclude(joined, watch)
-        }
-        // Another version's, or one nothing here knows (started before the client was) that didn't
-        // end on this one: its result isn't this run's.
-        this.session.waitedOut(joined)
-        this.ours = false
-        this.noApp = this.session.left === 'erased' && (this.noApp || watch.oldAppGone)
-        if (ok) this.ranOther = true
-        report.note?.(undefined)
-        watch = new FlashWatch(this, report, this.nodeId)
-      }
+      const joined = await this.session.joinRunning(
+        this.nodeId,
+        this.open.leftFlash(),
+        this,
+        report
+      )
+      if (joined) return this.conclude(joined.end, joined.watch)
+      this.ours = false
       info = await this.uploader.info()
       if (!info) return failed({ kind: 'no-answer' }, 0)
     }
@@ -327,6 +305,7 @@ export class BoardUpdate implements UpdateFlow {
       if (r) return r
     }
     report.step(STEPS.indexOf('boot'))
+    const watch = new FlashWatch(this, report, this.nodeId)
     let end: FlashEnd
     try {
       end = await this.session.flash(this.nodeId, UPL_TARGET.nodeIdKeep, watch)
@@ -337,11 +316,6 @@ export class BoardUpdate implements UpdateFlow {
         : failed({ kind: 'no-answer' }, STEPS.indexOf('boot'))
     }
     return this.conclude(await this.session.settle(end, watch, report), watch)
-  }
-
-  /** The flash joined ended well, on this run's version. */
-  private isOk(s: Settled): boolean {
-    return 'outcome' in s && s.outcome.result === 'OK' && s.outcome.fw === this.to
   }
 
   /** Stage the board's image; a failure as the run's result, or undefined once it is staged. */
@@ -367,7 +341,8 @@ export class BoardUpdate implements UpdateFlow {
 
   /** What the flash's end means for this board. */
   private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
-    this.written = watch.oldAppGone
+    const { proof } = this.session
+    proof.ended(watch)
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) {
@@ -377,32 +352,19 @@ export class BoardUpdate implements UpdateFlow {
     // This flash was never seen to start: the result kept may be an earlier one, this board's too.
     if (!watch.started) return this.judge('unseen', watch)
     if (r.outcome.target !== this.nodeId) return this.judge('lost', watch)
-    // Each of these comes only once the board has taken the whole image.
+    proof.ended(watch, r.outcome)
     const { result } = r.outcome
-    if (result === 'OK' || result === 'TIMEOUT' || result === 'VERSION_MISMATCH') {
-      this.written = true
-    }
     if (result === 'TIMEOUT') return this.judge('timeout', watch)
     if (result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
     return this.session.outcome(r.outcome, watch, this)
   }
 
   /**
-   * Its fresh row says an app of this version runs: this update put it there. The version alone
-   * doesn't say so where the row named it before too (a board that needs firmware, or won't start,
-   * keeps the version it last reported; the same version can be installed over itself). What does:
-   *   - it ran another version before this dialog;
-   *   - it held no app as this attempt began, and one runs now. Not so for one that won't start:
-   *     it holds one, which may be what runs now;
-   *   - this attempt's image went in (`written`).
-   */
-  private installed(): boolean {
-    return this.ranOther || this.noApp || this.written
-  }
-
-  /**
    * Judge the board from its own row, in the first whole roster asked for from now on: a row from
-   * before may still be the old one. A board that isn't back yet, or whose row still reads
+   * before may still be the old one. The version it was to run counts only with proof that this
+   * update put it there (InstallProof): a board that needs firmware, or won't start, keeps the
+   * version it last reported, and a version can be installed over itself. One that won't start
+   * holds an app, which may be what runs now, so it doesn't count as having held none. A board that isn't back yet, or whose row still reads
    * *updating*, is waited for. Ends by itself: no such roster in `rosterMs`, or the link gone that
    * long, is *No confirmation*.
    */
@@ -412,6 +374,7 @@ export class BoardUpdate implements UpdateFlow {
   ): Promise<RunResult> {
     const since = this.ports.now()
     const at = watch.furthest
+    const { proof } = this.session
     this.boards.askRoster()
     while (this.ports.now() < since + this.timing.rosterMs) {
       await sleep(this.timing.pollMs / 4)
@@ -420,14 +383,14 @@ export class BoardUpdate implements UpdateFlow {
       const state = row.bootState & ~NODE_BOOT_STATE.UPDATING
       const app = state === NODE_BOOT_STATE.APP
       if (app && row.version === this.to) {
-        if (this.installed()) return { ok: true, reports: this.to }
+        if (proof.installed) return { ok: true, reports: this.to }
         break
       }
       if (row.bootState & NODE_BOOT_STATE.UPDATING) continue
       if (state === BOOT_STATE.APP_UNSTABLE) {
         // Something it holds won't start: this run's image only where that is known to have gone in.
-        if (this.noApp) this.written = true
-        if (this.written) return failed({ kind: 'wont-start' }, at, 'erased')
+        if (proof.noApp) proof.written = true
+        if (proof.written) return failed({ kind: 'wont-start' }, at, 'erased')
         break
       }
       if (state === BOOT_STATE.APP_INVALID) {

@@ -68,6 +68,7 @@ function host(
     cockpitMajor: () => opts.cockpit,
     release: () => ('release' in opts ? opts.release : release()),
     saved: () => undefined,
+    offered: () => undefined,
     usb,
     record: (e) => recorded.push(e),
     drivesChanged: (n) => drives.push(n)

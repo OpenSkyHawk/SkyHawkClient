@@ -27,7 +27,8 @@ const saved: SavedReleases = {
     { version: '1.0.0', date: day(22, 11) },
     { version: '2.0.0', date: day(3, 12), tooNew: true }
   ],
-  hasImage: (_v, nodeId) => nodeId === 3
+  hasImage: (_v, of) => 'nodeId' in of && of.nodeId === 3,
+  usbSide: { findable: () => true, lostUpTo: '0.3.0' }
 }
 const BENCH = {
   device: connected(gateway({ fwMajor: 1, fwMinor: 0, fwPatch: 1, bootloader: 1 })),
@@ -163,10 +164,10 @@ describe('T46 Install version… on a board (#177)', () => {
     expect(sheet.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('the Gateway’s own updates offer no other version', async () => {
+  it('the Gateway’s USB side offers no other version after a failure', async () => {
     await renderScenario(<App />, {
       ...BENCH,
-      update: { ...FAILED, target: { kind: 'cockpit' }, failure: { kind: 'write-failed' } }
+      update: { ...FAILED, target: { kind: 'usb' }, failure: { kind: 'copy-failed' } }
     })
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Install another version…' })).toBeNull()

@@ -1,9 +1,12 @@
 import { historyText, historyTime, NO_HISTORY } from './history-view'
 import { useUpdateStore } from './store'
 
-/** A board's newest updates from this computer (#177), under its manual install in the Settings tab. */
-export function BoardUpdateHistory({ board }: { board: number }) {
-  const entries = useUpdateStore((s) => s.history.boards[board])
+/**
+ * A Firmware row's newest updates from this computer (#177), under its manual install: a board's by
+ * NODE_ID in its Settings tab, or a Gateway side's (`usb`, `cockpit`) on the Gateway sheet.
+ */
+export function BoardUpdateHistory({ row }: { row: string }) {
+  const entries = useUpdateStore((s) => s.history.boards[row])
   return (
     <>
       <div className="section-h" style={{ marginTop: 14 }}>

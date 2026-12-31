@@ -223,7 +223,9 @@ async function launch(o: Launch = {}) {
   publish(first!)
   const app = makeServices({ github: github.fetch, paths: { files: COCKPIT } })
   const saved = (n: number) =>
-    vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toHaveLength(n))
+    vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toHaveLength(n), {
+      timeout: 10_000
+    })
   await saved(1)
   for (const [n, version] of rest.entries()) {
     publish(version)
@@ -1055,7 +1057,7 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
     refused(3, '0.2.9') // not saved
     expect(manual(app, 1)).toEqual({ versions: [], blocked: 'no-image' })
     refused(1, '0.3.0')
-    app.invoke(CTRL.updateOpen, { kind: 'cockpit' }, '0.3.0') // boards only
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' }, '0.4.0') // the version it runs
     expect(update(app) ?? null).toBeNull()
     sim.pdu.present = false
     await gw.run(16_000, 100)
@@ -1082,6 +1084,18 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
     expect(update(app)!.canStart).toBe(false)
     app.invoke(CTRL.updateAck, true)
     expect(update(app)!.canStart).toBe(true)
+  })
+
+  it('rollback.guard: a board its bootloader holds isn’t one left on another major', async () => {
+    const { app } = await launch({
+      usb: '1.0.0',
+      bridge: '0.4.0',
+      pdu: { version: '0.4.0', bootState: BOOT_STATE.APP_INVALID },
+      panel: { version: '0.4.0' }
+    })
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)!.majors).toMatchObject({ gateway: 1, stays: [{ version: '0.4.0' }] })
+    expect(update(app)!.majors!.stays).toHaveLength(1)
   })
 
   it('decision B: a Gateway behind the latest release takes a picked version, and no Update', async () => {

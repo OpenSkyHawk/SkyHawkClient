@@ -7,9 +7,14 @@
 // leaves behind are every target's (uploader-run.ts). This owns what is node 0's: the bundle, a
 // NOT_STAGED answer, the press-reset note after no answer, the cockpit's pause, and when its
 // silence isn't "not responding" (it returns to its app by itself, Boot::IDLE_TIMEOUT_MS). A result
-// lost with the USB side's power is judged from the node-0 row.
+// lost with the USB side's power is judged from a node-0 row asked for after it, and the version it
+// names counts only with proof that this update put it there (#177, install-proof.ts).
+//
+// A version picked by hand (#177) is the same update: from the bundle when the USB side carries that
+// version, else its saved image is staged.
 import type { LogEventInput } from '@shared/events'
 import { GATEWAY_NODE_ID, NODE_KINDS, UPL_PROTO, UPL_TARGET } from '@shared/firmware'
+import type { FirmwareStatus } from '@shared/nodes'
 import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCheck, UpdateStepKey } from '@shared/update'
 import { parseIdentity } from './firmware-image'
@@ -32,6 +37,12 @@ export interface CockpitSidePorts {
   ): Promise<{ ok: true; bytes: Uint8Array; name: string } | { ok: false; message: string }>
   /** The cockpit side's own row now: its version, or nothing (no row since the port opened). */
   bridgeVersion(): string | undefined
+  /** The same, from a row that answers a request sent at `t` or later; undefined: none came yet. */
+  bridgeVersionSince(t: number): string | undefined
+  /** Ask for the roster now, ahead of its poll. */
+  askRoster(): void
+  /** The boards on the bus on another major than `major`, the cockpit side's after the update. */
+  boardsOffMajor(major: number): { name: string; version: string }[]
   /** The link is up. */
   linkUp(): boolean
   /** A calibration session is open on the Gateway. */
@@ -46,7 +57,7 @@ export interface CockpitSideTiming {
   pollMs: number
   /**
    * After a reconnect that lost the result (the USB side lost power): how long to wait for the
-   * cockpit side's row, which the connect's roster request brings at once.
+   * cockpit side's row, which the run asks for at once and the 5 s poll again.
    */
   rowMs: number
 }
@@ -65,6 +76,10 @@ export interface CockpitSideOpen {
   usb?: string
   /** The cockpit side doesn't respond: the update is a retry. */
   notResponding: boolean
+  /** Picked by hand (#177): its Firmware sheet status, for the confirm step. */
+  picked?: { status: FirmwareStatus }
+  /** The version a run closed while cut off was installing on it, its flash still running (#177). */
+  leftFlash: () => string | undefined
   /** What the last attempt left on it, in place of its row (CockpitSide owns it). */
   memory: LeftMemory
   /** The USB side answered UPL_INFO this connect. */
@@ -101,6 +116,8 @@ export class CockpitSideUpdate implements UpdateFlow {
   private image?: ReadImage
   /** The last run ended with no answer from the board: a Retry says to press its reset button. */
   private pressReset = false
+  /** An attempt in this dialog erased it for certain: it holds no app until a flash goes in. */
+  private erased = false
   /** The flash through the uploader, shared with every target. */
   private readonly session: UploaderRun
 
@@ -115,6 +132,9 @@ export class CockpitSideUpdate implements UpdateFlow {
     this.staging = !open.bundle
     this.timing = { ...TIMING, ...timing }
     this.session = new UploaderRun(uploader, ports, this.timing, open.to, open.memory)
+    // One that doesn't respond may hold any version, whatever it last named.
+    const before = this.runsNow()
+    this.session.proof.ranOther = !open.notResponding && before !== undefined && before !== open.to
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -168,19 +188,25 @@ export class CockpitSideUpdate implements UpdateFlow {
   view(): FlowView {
     const o = this.open
     const img = this.image?.ok ? this.image.id : undefined
-    // The two sides on different majors: only a staged image on a dev USB side can do that.
-    const halves =
-      img && o.usb && major(img.version) !== major(o.usb)
-        ? { usb: major(o.usb), cockpit: major(img.version) }
-        : undefined
-    const { known } = o.memory
-    const from = known ? known.runs : this.ports.bridgeVersion()
+    const cockpit = major(this.to)
+    // The two sides on different majors: only a staged image can do that.
+    const halves = o.usb && cockpit !== major(o.usb) ? { usb: major(o.usb), cockpit } : undefined
+    const stays = this.ports.boardsOffMajor(cockpit)
+    const from = this.runsNow()
     return {
+      ...(o.picked && { manual: true as const, status: o.picked.status }),
       ...(o.bundle && { bundle: true as const }),
       ...(o.notResponding ? { fromState: 'not-responding' as const } : from && { from }),
       ...(img && !o.bundle && { sizeKb: Math.ceil(img.imageLength / 1024) }),
-      ...(halves && { halves })
+      ...(halves && { halves }),
+      ...(stays.length && { majors: { gateway: cockpit, stays } })
     }
+  }
+
+  /** The version it runs, as far as is known: what the last attempt left, else its row. */
+  private runsNow(): string | undefined {
+    const { known } = this.open.memory
+    return known ? known.runs : this.ports.bridgeVersion()
   }
 
   /** The run waits for a Gateway it lost: Close may leave it to finish on its own. */
@@ -202,10 +228,14 @@ export class CockpitSideUpdate implements UpdateFlow {
 
   async run(_from: number, report: StepReport): Promise<RunResult> {
     this.hooks.running(true)
-    report.note?.(this.pressReset ? { kind: 'press-reset' } : { kind: 'paused' })
+    this.session.proof.begin(this.erased)
+    this.startNote(report)
     const result = this.session.leaves(
       await this.attempt(report).catch((): RunResult => failed({ kind: 'no-answer' }, 0))
     )
+    // A Retry that wrote nothing leaves it as erased as it was.
+    const { written, noApp } = this.session.proof
+    this.erased = !result.ok && result.after === 'erased' && (written || noApp)
     this.hooks.running(false)
     this.pressReset = !result.ok && result.failure.kind === 'no-response'
     // A flash that wrote nothing may leave it in its bootloader, which it leaves by itself.
@@ -219,17 +249,24 @@ export class CockpitSideUpdate implements UpdateFlow {
     return Math.max(0, this.steps().indexOf(key))
   }
 
+  private startNote(report: StepReport): void {
+    report.note?.(this.pressReset ? { kind: 'press-reset' } : { kind: 'paused' })
+  }
+
   private async attempt(report: StepReport): Promise<RunResult> {
     const up = this.uploader
     let info = await up.info()
     if (!info) return this.session.silent(this.open.noUploader())
-    const watch = new FlashWatch(this, report, UPL_TARGET.bridge)
-    // A flash already running (ours, from before the client lost it): never aborted (BUSY); wait
-    // for its result. A board's (#175) is waited out first.
     if (info.state === 'FLASHING') {
-      report.step(this.at('boot'))
-      const joined = await this.session.join(UPL_TARGET.bridge, watch, report)
-      if (joined) return this.conclude(joined, watch)
+      const joined = await this.session.joinRunning(
+        UPL_TARGET.bridge,
+        this.open.leftFlash(),
+        this,
+        report
+      )
+      if (joined) return this.conclude(joined.end, joined.watch)
+      this.ours = false // whatever is staged now is that flash's
+      this.startNote(report)
       info = await up.info()
       if (!info) return failed({ kind: 'no-answer' }, 0)
     }
@@ -238,6 +275,7 @@ export class CockpitSideUpdate implements UpdateFlow {
     if ((info.state === 'STAGING' || info.state === 'STAGED') && !this.ours) {
       await up.abort()
     }
+    const watch = new FlashWatch(this, report, UPL_TARGET.bridge)
     let staged = info.state === 'STAGED' && this.ours
     if (!staged && this.staging) {
       const r = await this.stage(report)
@@ -308,28 +346,39 @@ export class CockpitSideUpdate implements UpdateFlow {
 
   /** What the flash's end means for node 0. */
   private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
+    const { proof } = this.session
+    proof.ended(watch)
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) return this.judgeFromRow(watch)
     // The result kept may be another flash's: a board's, or an earlier one of this side's.
     if (!watch.started || r.outcome.target !== UPL_TARGET.bridge) return this.judgeFromRow(watch)
+    proof.ended(watch, r.outcome)
     return this.session.outcome(r.outcome, watch, this)
   }
 
   /**
    * The result was lost (the USB side's power, or this flash was never seen to start): the cockpit
-   * side's own row says what it runs.
+   * side's own row says what it runs — one asked for from now on, since a row from before may still
+   * be the old one. It counts as installed only with proof (InstallProof).
    */
   private async judgeFromRow(watch: FlashWatch): Promise<RunResult> {
-    const end = this.ports.now() + this.timing.rowMs
-    let version = this.ports.bridgeVersion()
-    while (!version && this.ports.now() < end) {
+    const { proof } = this.session
+    const since = this.ports.now()
+    let version: string | undefined
+    this.ports.askRoster()
+    while (!version && this.ports.now() < since + this.timing.rowMs) {
       await sleep(this.timing.pollMs / 4)
-      version = this.ports.bridgeVersion()
+      version = this.ports.bridgeVersionSince(since)
     }
-    if (version === this.to) return { ok: true, reports: version }
+    if (version === this.to) {
+      return proof.installed
+        ? { ok: true, reports: version }
+        : failed({ kind: 'no-confirmation' }, watch.furthest)
+    }
     if (version) {
       this.session.left = 'refused' // it runs one
+      proof.ranOther = true
       const kind = watch.started ? 'interrupted' : 'no-answer'
       return failed({ kind }, watch.furthest, 'refused')
     }

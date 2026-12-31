@@ -132,6 +132,7 @@ export class AppServices {
       cockpitMajor: () => this.connection.deviceStatus().gateway?.firmware?.version?.major,
       release: () => this.releases.target(),
       saved: (version) => this.releases.saved(version),
+      offered: (side, version) => this.nodes.sideToInstall(side, version),
       usb: {
         link: {
           take: () => this.connection.takeForUpdate(),
@@ -158,6 +159,9 @@ export class AppServices {
           const v = this.connection.deviceStatus().gateway?.firmware?.version
           return v ? `${v.major}.${v.minor}.${v.patch}` : undefined
         },
+        bridgeVersionSince: (t) => this.nodes.bridgeVersionSince(t),
+        askRoster: () => this.nodes.requestNodes(),
+        boardsOffMajor: (major) => this.nodes.offMajor(major),
         linkUp: () => isLinkUp(this.connection.deviceStatus().state),
         calibrationOpen: () => this.calibration.sessionOpen,
         notResponding: () => !!this.connection.deviceStatus().gateway?.cockpitSide,
@@ -173,7 +177,7 @@ export class AppServices {
           askRoster: () => this.nodes.requestNodes(),
           gatewayFirst: (picked) => this.nodes.gatewayFirst(picked),
           gatewayMajor: () => this.connection.deviceStatus().gateway?.firmware?.version?.major,
-          offMajor: (exceptNodeId) => this.nodes.offMajor(exceptNodeId)
+          offMajor: (major, exceptNodeId) => this.nodes.offMajor(major, exceptNodeId)
         },
         events: (rows) => this.journal.report(rows),
         now: () => Date.now(),
@@ -281,9 +285,7 @@ export class AppServices {
     this.connection.onStatus(() => this.update.inputsChanged())
     this.calibration.onWorkflow(() => this.update.inputsChanged())
     // Fresh rows take over from what the last update left behind (#177).
-    this.nodes.onRoster(() => {
-      if (this.update.cockpit?.rosterCame()) this.update.inputsChanged()
-    })
+    this.nodes.onRoster(() => this.update.rosterCame())
     // A settings change, in one listener so its order is explicit: auto-connect, then the relay.
     this.settings.store.subscribe((config, prev) => {
       if (prev.autoConnect !== config.autoConnect) {

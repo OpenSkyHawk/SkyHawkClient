@@ -50,7 +50,7 @@ describe('firmware words (#173)', () => {
       '1.0.1'
     )
     expect(r).toMatchObject({ chip: 'CUSTOM FIRMWARE', sub: '1.0.0 · no image in 1.0.1' })
-    expect(r.opens).toBeUndefined()
+    expect(r.opens).toBe('gateway')
   })
 })
 

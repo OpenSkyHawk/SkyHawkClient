@@ -19,6 +19,7 @@ import { Chevron, Sheet, useNow } from '../app/kit'
 import { useNodesStore } from './store'
 import { mappingPatch, reportAge, zoneOptions } from './panel-view'
 import { Dot } from './Dot'
+import { InstallVersion } from './InstallVersion'
 import { boardFirmwareView, manualInstallView } from './firmware-view'
 
 function Fault({ box }: { box: FaultBox }) {
@@ -96,35 +97,21 @@ function Firmware({
 
 /**
  * The Settings tab's manual install (#177): a saved version to install over what the board runs,
- * why it can't be now, and under it the board's update history. A pick opens the update dialog at
- * once, so the list always shows *Install version…*.
+ * why it can't be now, and under it the board's update history.
  */
 function ManualInstallSection(props: {
   manual: ManualInstall
   onInstall: (version: string) => void
   history?: ReactNode
 }) {
-  const v = manualInstallView(props.manual)
   return (
     <div className="sh__sec">
       <div className="section-h">Firmware · manual install</div>
-      <div className="fw__alt" style={{ marginTop: 8 }}>
-        <select
-          className="input"
-          aria-label="Install version"
-          value=""
-          disabled={v.disabled}
-          onChange={(ev) => ev.target.value && props.onInstall(ev.target.value)}
-        >
-          <option value="">Install version…</option>
-          {v.options.map((o) => (
-            <option key={o.version} value={o.version} disabled={o.disabled}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      {v.why && <div className="hint">{v.why}</div>}
+      <InstallVersion
+        label="Install version"
+        view={manualInstallView(props.manual)}
+        onInstall={props.onInstall}
+      />
       <div className="hint">
         Installs over what the board runs now: go back to an earlier release.
       </div>

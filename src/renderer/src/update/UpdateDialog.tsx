@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import type { UpdateState } from '@shared/update'
+import type { UpdateState, UpdateTargetRef } from '@shared/update'
 import { useModalFocus } from '../app/kit'
 import { useUpdateStore } from './store'
 import { updateView } from './update-view'
@@ -8,7 +8,7 @@ import { updateView } from './update-view'
  * The firmware update dialog (#173; shared by the cockpit side, #187, and the boards, #175): confirm, run, failure,
  * result. Main runs the update and pushes each state (`update:state`); this only words it. The
  * app hands in what other topics do: *Stop relay* (dcs), *Check for updates* (releases) and a
- * board's Settings tab, for *Install another version…* (nodes, #177).
+ * board's Settings tab or the Gateway sheet, for *Install another version…* (nodes, #177).
  * *Update the USB side first* (#187), and before a board *Update the Gateway* or *Update cockpit
  * side* (#175), open this topic's own updates.
  */
@@ -22,8 +22,11 @@ interface DialogProps {
   onCheckReleases: () => void
   /** A release check is running: *Check for updates* reads *Checking…*. */
   checkingReleases: boolean
-  /** *Install another version…* after a board's failure (#177): its Settings tab. */
-  onInstallAnother: (nodeId: number) => void
+  /**
+   * *Install another version…* after a failure (#177): a board's Settings tab, or the Gateway sheet
+   * for its cockpit side.
+   */
+  onInstallAnother: (target: UpdateTargetRef) => void
 }
 
 function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
@@ -200,6 +203,7 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
                 </li>
               </ul>
               {v.calNote && <div className="hint">{v.calNote}</div>}
+              {v.sidesNote && <div className="hint">{v.sidesNote}</div>}
               {v.relayHint && <div className="hint">{v.relayHint}</div>}
             </>
           )}
@@ -223,12 +227,12 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
               <button className="toolbtn" onClick={closeUpdate}>
                 Close
               </button>
-              {target.kind === 'node' && (
+              {target.kind !== 'usb' && (
                 <button
                   className="toolbtn"
                   onClick={() => {
                     closeUpdate()
-                    props.onInstallAnother(target.nodeId)
+                    props.onInstallAnother(target)
                   }}
                 >
                   Install another version…

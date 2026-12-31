@@ -27,6 +27,18 @@ export const MANIFEST_SCHEMA = 2
  */
 export const MIN_FIRMWARE = '0.3.0'
 
+/**
+ * The last release whose USB side uses the old USB ID. This client looks only for the new one
+ * (`USB_IDENTITY`), so it couldn't find a Gateway set to this release or an earlier one (user,
+ * 2026-12-31: not offered for the USB side). The change is OpenSkyhawk#411 (`5e1d30c8`): not an
+ * ancestor of `firmware-v0.3.0`, and on firmware main, so every later release has it.
+ */
+export const LAST_OLD_USB_ID = '0.3.0'
+
+/** A Gateway whose USB side runs `version` is one this client can find. */
+export const usbSideFindable = (version: string): boolean =>
+  compareVersions(version, LAST_OLD_USB_ID) > 0
+
 /** The zip's one top folder, which every entry and manifest `path` is under (`:146`, `:177-180`). */
 export const zipTopFolder = (version: string): string => `openskyhawk-firmware-${version}/`
 

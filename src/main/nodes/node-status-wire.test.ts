@@ -521,6 +521,25 @@ describe('NodeRoster — held while the Gateway’s cockpit side updates (#187)'
   })
 })
 
+describe('bridgeSince: the cockpit side’s row, only as a fresh answer (#177)', () => {
+  it('a row that came before the request doesn’t count, nor one nobody asked for; held or not', () => {
+    const r = new NodeRoster()
+    r.applyMessage(NODE_MSG, statusRow(0), 5) // its boot roster
+    expect(r.bridgeSince(0)).toBeUndefined()
+    r.beginBurst(10)
+    r.applyMessage(NODE_MSG, statusRow(0), 11)
+    expect(r.bridgeSince(10)).toMatchObject({ nodeId: 0 })
+    expect(r.bridgeSince(20)).toBeUndefined()
+    r.hold()
+    r.beginBurst(20)
+    expect(r.bridgeSince(20)).toBeUndefined()
+    r.applyMessage(NODE_MSG, statusRow(0), 21)
+    expect(r.bridgeSince(20)).toMatchObject({ nodeId: 0 })
+    r.reset()
+    expect(r.bridgeSince(0)).toBeUndefined()
+  })
+})
+
 describe('nodeFaultTag', () => {
   it('uses the enriched abbr', () => {
     const n = node({

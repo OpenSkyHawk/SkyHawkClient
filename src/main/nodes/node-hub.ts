@@ -23,7 +23,8 @@ import type {
   NodeSnapshot,
   NodeStatus,
   ResetOptions,
-  ResetPreview
+  ResetPreview,
+  ManualInstall
 } from '@shared/nodes'
 import type { Emit } from '@shared/app'
 import type { LogEventInput } from '@shared/events'
@@ -194,6 +195,12 @@ export function withFaultInfo(n: NodeStatus): NodeStatus {
     faultLabel: text?.label ?? fc?.label,
     faultDesc: text?.description ?? fc?.description
   }
+}
+
+/** *Install version…* can install `version` now. */
+function offers(manual: ManualInstall | undefined, version: string): boolean {
+  const choice = manual?.versions.find((c) => c.version === version)
+  return !!choice && !choice.tooNew && !manual?.blocked
 }
 
 export class NodeHub implements NodeLineSink {
@@ -376,9 +383,7 @@ export class NodeHub implements NodeLineSink {
     if (picked === undefined) {
       if (!row.action) return undefined
     } else {
-      const manual = snap.panels[nodeId]?.firmware.manual
-      const choice = manual?.versions.find((c) => c.version === picked)
-      if (!choice || choice.tooNew || manual?.blocked) return undefined
+      if (!offers(snap.panels[nodeId]?.firmware.manual, picked)) return undefined
     }
     const kind = this.kindOf(nodeId)
     const boot = snap.views.find((v) => v.entry.nodeId === nodeId)?.firmware.boot
@@ -389,6 +394,23 @@ export class NodeHub implements NodeLineSink {
       ...(boot && { boot }),
       status: row.status
     }
+  }
+
+  /**
+   * A Gateway side's Firmware sheet status, while its *Install version…* offers `picked` (#177), by
+   * the list's own rule; else undefined.
+   */
+  sideToInstall(side: 'usb' | 'cockpit', picked: string): FirmwareStatus | undefined {
+    const snap = this.cockpit.state()
+    if (!offers(snap.gatewayInstall[side], picked)) return undefined
+    return snap.firmware.rows.find((r) => r.side === side)?.status
+  }
+
+  /** What the cockpit side runs, by a row that answers a request sent at `t` or later (#177). */
+  bridgeVersionSince(t: number): string | undefined {
+    const row = this.roster.bridgeSince(t)
+    const v = row && reportedVersion(row)
+    return v ? `${v.major}.${v.minor}.${v.patch}` : undefined
   }
 
   /** A board's row as the bus last gave it: what an update's result is judged from. */
@@ -421,8 +443,11 @@ export class NodeHub implements NodeLineSink {
     return this.cockpit.gatewayFirst(picked)
   }
 
-  /** The boards in your cockpit, on the bus now, on another major than the Gateway (#171). */
-  offMajor(exceptNodeId: number): { name: string; version: string }[] {
+  /**
+   * The boards in your cockpit, on the bus now, on another major than `major`: what the Gateway's
+   * cockpit side runs, or will after its update (#171, #177). One its bootloader holds runs none.
+   */
+  offMajor(major: number, exceptNodeId?: number): { name: string; version: string }[] {
     return this.cockpit
       .state()
       .views.filter(
@@ -430,11 +455,13 @@ export class NodeHub implements NodeLineSink {
           e.nodeId !== exceptNodeId &&
           e.source !== 'new' &&
           e.availability === 'online' &&
-          firmware.mismatch
+          !firmware.boot &&
+          !!firmware.version &&
+          firmware.version.major !== major
       )
       .map(({ entry, firmware: { version: v } }) => ({
         name: entry.name,
-        version: v ? `${v.major}.${v.minor}.${v.patch}` : ''
+        version: `${v!.major}.${v!.minor}.${v!.patch}`
       }))
   }
 

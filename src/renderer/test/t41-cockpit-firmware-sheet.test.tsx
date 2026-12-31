@@ -134,9 +134,8 @@ describe('T41 the Firmware button and sheet (#173)', () => {
     ])
   })
 
-  it('a board row opens the board; the Gateway rows have nothing to open yet (#177)', async () => {
+  it('a board row opens the board; either Gateway row the Gateway sheet (#177)', async () => {
     const { user, sheet } = await openSheet(BENCH)
-    expect(within(sheet).queryByRole('button', { name: /^Open Gateway/ })).toBeNull()
     await user.click(within(sheet).getByRole('button', { name: 'Open PDU_Left · #3' }))
     expect(screen.queryByRole('dialog', { name: 'Firmware' })).toBeNull()
     expect(screen.getByRole('dialog', { name: /PDU_Left/ })).toBeInTheDocument()

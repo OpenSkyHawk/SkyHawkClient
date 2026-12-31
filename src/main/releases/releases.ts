@@ -10,12 +10,13 @@ import type { Emit } from '@shared/app'
 import type { FirmwareVersion } from '@shared/gateway'
 import type {
   CachedVersion,
+  ImageOf,
   LastCheck,
   ReleaseCheck,
   ReleaseInfo,
+  ReleaseTarget,
   ReleasesPushChannels,
   ReleasesState,
-  ReleaseTarget,
   SavedReleases
 } from '@shared/releases'
 import { FetchFailed, GitHub, RateLimited, type FetchPort } from './github'
@@ -30,18 +31,20 @@ import {
 import {
   assetUrl,
   compareVersions,
+  type ImageErrorKind,
   imageErrorText,
+  type ImageSelector,
+  LAST_OLD_USB_ID,
+  type ListedRelease,
   MANIFEST_ASSET,
+  type ManifestFile,
   parseVersion,
   pickReleases,
   readManifest,
   readReleaseList,
+  type ReleaseManifest,
   RELEASES_API,
-  type ImageErrorKind,
-  type ImageSelector,
-  type ListedRelease,
-  type ManifestFile,
-  type ReleaseManifest
+  usbSideFindable
 } from './release-rules'
 
 /**
@@ -277,7 +280,8 @@ export class Releases {
         : []
     return {
       versions: [...saved.filter((c) => !c.tooNew), ...reported, ...saved.filter((c) => c.tooNew)],
-      hasImage: (version, nodeId) => this.imageFor(version, { nodeId, format: 'bin' }).ok
+      hasImage: (version, of) => this.hasImage(version, of),
+      usbSide: { findable: usbSideFindable, lostUpTo: LAST_OLD_USB_ID }
     }
   }
 
@@ -289,11 +293,17 @@ export class Releases {
     return {
       version,
       compare: (reported) => compareVersions(reported, version),
-      // The images the update flows install (#173 PR 2, #187, #175): the USB side's `.uf2`, a
-      // node's app `.bin`. The manifest only, never a file read.
-      hasImage: (of) =>
-        this.imageFor(version, 'side' in of ? USB_IMAGE : { nodeId: of.nodeId, format: 'bin' }).ok
+      hasImage: (of) => this.hasImage(version, of)
     }
+  }
+
+  /**
+   * The images the update flows install (#173 PR 2, #187, #175): the USB side's `.uf2`, a node's app
+   * `.bin`. The manifest only, never a file read.
+   */
+  private hasImage(version: string, of: ImageOf): boolean {
+    const sel = 'side' in of ? USB_IMAGE : { nodeId: of.nodeId, format: 'bin' as const }
+    return this.imageFor(version, sel).ok
   }
 
   // ── the check ──────────────────────────────────────────────────────────────

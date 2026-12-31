@@ -8,6 +8,7 @@
 // look again (or copy again while the drive is still there); the wrong version → never on its own.
 import type { LogEventInput } from '@shared/events'
 import type { CalSnapshot } from '@shared/hid/calibration'
+import type { FirmwareStatus } from '@shared/nodes'
 import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCalibration, UpdateCheck, UpdateFailure, UpdateStepKey } from '@shared/update'
 import type { Uf2Drive } from './uf2-drive'
@@ -76,6 +77,8 @@ export interface UsbSideDialog {
   /** It waits in its update drive (no port): the update starts at the copy. */
   inDrive: boolean
   from?: string
+  /** Picked by hand (#177): its Firmware sheet status, for the confirm step. */
+  picked?: { status: FirmwareStatus }
   linkUp(): boolean
   drives(): number
   release(): ReleaseTarget | undefined
@@ -165,6 +168,7 @@ export class UsbSideUpdate implements UpdateFlow {
         ? { usb: major(this.to), cockpit }
         : undefined
     return {
+      ...(d?.picked && { manual: true as const, status: d.picked.status }),
       ...(d?.from && { from: d.from }),
       ...(d?.inDrive && { inDrive: true as const }),
       ...(halves && { halves })

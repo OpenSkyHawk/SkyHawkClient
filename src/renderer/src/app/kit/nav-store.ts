@@ -21,6 +21,8 @@ export interface NavState {
   cockpitOpen?: number
   /** The tab that board's panel opens on; absent: its first (#177). */
   cockpitOpenTab?: 'settings'
+  /** The Cockpit's Gateway sheet opens when the Cockpit tab next mounts (#177). */
+  cockpitGateway?: boolean
   /** The Cockpit's Adopt dialog opens when the Cockpit tab next mounts (#77). */
   cockpitAdopt?: boolean
   /** The title-bar Device popover is open — also opened by Overview's Details and Attention's cog (#94). */
@@ -34,6 +36,8 @@ export interface NavState {
    * for the update dialog's *Install another version…* (#177).
    */
   openInCockpit: (nodeId: number, tab?: 'settings') => void
+  /** The Cockpit tab with the Gateway sheet open — *Install another version…* for its cockpit side. */
+  openGatewaySheet: () => void
   /** The Cockpit tab with the Adopt dialog open — the Overview's new-devices notice. */
   openAdopt: () => void
 }
@@ -49,5 +53,6 @@ export const useNav = create<NavState>((set) => ({
   showEvents: (source) => set({ tab: 'log', logView: 'events', eventSource: source }),
 
   openInCockpit: (nodeId, tab) => set({ tab: 'cockpit', cockpitOpen: nodeId, cockpitOpenTab: tab }),
+  openGatewaySheet: () => set({ tab: 'cockpit', cockpitGateway: true }),
   openAdopt: () => set({ tab: 'cockpit', cockpitAdopt: true })
 }))

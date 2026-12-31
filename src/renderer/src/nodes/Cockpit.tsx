@@ -21,6 +21,7 @@ import { Dot } from './Dot'
 import { AdoptDialog } from './AdoptDialog'
 import { NodePanel, PduPanel, type BoardUpdateProps, type PanelOpening } from './SidePanels'
 import { FirmwareSheet } from './FirmwareSheet'
+import { GatewaySheet } from './GatewaySheet'
 import { firmwareButton } from './firmware-view'
 
 const RING_C = 289.03 // 2π × 46, the ring's circumference
@@ -38,15 +39,15 @@ export function Cockpit({
 }: {
   psuView: PsuView
   releaseCard?: ReactNode
-  /** A board's update history, for its Settings tab (update, #177). */
-  updateHistory?: (nodeId: number) => ReactNode
+  /** A Firmware row's update history: a board's Settings tab, the Gateway sheet (update, #177). */
+  updateHistory?: (row: string) => ReactNode
   /**
    * A Firmware sheet row's *Update* or *Retry*, by row key and what it opens (the app opens the
    * update dialog, #173, #187). A board's panel offers its row's too (#175).
    */
   onUpdate?: (row: string, action: 'update' | 'retry' | 'usb-first') => void
-  /** A version picked in a board's *Install version…* (#177). */
-  onInstall?: (nodeId: number, version: string) => void
+  /** A version picked in *Install version…* (#177), by Firmware row: a board or a Gateway side. */
+  onInstall?: (row: string, version: string) => void
 }) {
   /** Everything the tab decides, as main built it (cockpit:snapshot, R3.2). */
   const snap = useNodesStore((s) => s.cockpit)
@@ -68,6 +69,8 @@ export function Cockpit({
   const [adopting, setAdopting] = useState(false)
   /** The Firmware sheet (#173). */
   const [firmwareOpen, setFirmwareOpen] = useState(false)
+  /** The Gateway sheet (#177). */
+  const [gatewayOpen, setGatewayOpen] = useState(false)
   /** The Adopt dialog opened on this NODE_ID, else on the first in its queue. */
   const [adoptAt, setAdoptAt] = useState<number>()
   /**
@@ -83,6 +86,7 @@ export function Cockpit({
   const openBoard = useCallback((nodeId: number, tab?: 'settings') => {
     const to = useNodesStore.getState().cockpit.opens[nodeId]
     setFirmwareOpen(false)
+    setGatewayOpen(false)
     if (to === 'panel') {
       setOpening({ tab })
       return setOpen(nodeId)
@@ -108,6 +112,19 @@ export function Cockpit({
     openBoard(pendingOpen, pendingTab)
     set({ cockpitOpen: undefined, cockpitOpenTab: undefined })
   }, [pendingOpen, pendingTab, set, openBoard])
+  /** One sheet at a time. */
+  const openGateway = useCallback(() => {
+    setOpen(null)
+    setFirmwareOpen(false)
+    setGatewayOpen(true)
+  }, [])
+  /** The update dialog's *Install another version…* asked for the Gateway sheet (#177). */
+  const pendingGateway = useNav((s) => s.cockpitGateway)
+  useEffect(() => {
+    if (!pendingGateway) return
+    openGateway()
+    set({ cockpitGateway: undefined })
+  }, [pendingGateway, set, openGateway])
   /** The Overview's new-devices notice asked for the Adopt dialog. */
   const pendingAdopt = useNav((s) => s.cockpitAdopt)
   useEffect(() => {
@@ -133,7 +150,7 @@ export function Cockpit({
   const boardUpdate = (nodeId: number): BoardUpdateProps => ({
     release: snap.firmware.target,
     onUpdate: (action) => onUpdate(String(nodeId), action),
-    onInstall: (version) => onInstall(nodeId, version)
+    onInstall: (version) => onInstall(String(nodeId), version)
   })
 
   const filter = (q: string, issues: boolean) => {
@@ -257,9 +274,22 @@ export function Cockpit({
         <FirmwareSheet
           sheet={snap.firmware}
           releaseCard={releaseCard}
-          onOpen={openBoard}
+          onOpen={(what) => (what === 'gateway' ? openGateway() : openBoard(what))}
           onUpdate={onUpdate}
           onClose={() => setFirmwareOpen(false)}
+        />
+      )}
+      {gatewayOpen && (
+        <GatewaySheet
+          snap={snap}
+          onUpdate={onUpdate}
+          onInstall={onInstall}
+          history={updateHistory}
+          onDetails={() => {
+            setGatewayOpen(false)
+            set({ devicePopOpen: true })
+          }}
+          onClose={() => setGatewayOpen(false)}
         />
       )}
       {adopting && (
@@ -281,7 +311,7 @@ export function Cockpit({
             views={views}
             live={live}
             update={boardUpdate(openView.entry.nodeId)}
-            history={updateHistory?.(openView.entry.nodeId)}
+            history={updateHistory?.(String(openView.entry.nodeId))}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />
@@ -295,7 +325,7 @@ export function Cockpit({
             zones={snap.zones}
             live={live}
             update={boardUpdate(openView.entry.nodeId)}
-            history={updateHistory?.(openView.entry.nodeId)}
+            history={updateHistory?.(String(openView.entry.nodeId))}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />
