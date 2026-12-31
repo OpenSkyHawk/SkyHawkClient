@@ -278,7 +278,9 @@ export class AppServices {
     this.connection.onStatus(() => this.update.inputsChanged())
     this.calibration.onWorkflow(() => this.update.inputsChanged())
     // Fresh rows take over from what the last update left behind (#177).
-    this.nodes.onRoster(() => this.update.cockpit?.rosterCame())
+    this.nodes.onRoster(() => {
+      if (this.update.cockpit?.rosterCame()) this.update.inputsChanged()
+    })
     // A settings change, in one listener so its order is explicit: auto-connect, then the relay.
     this.settings.store.subscribe((config, prev) => {
       if (prev.autoConnect !== config.autoConnect) {

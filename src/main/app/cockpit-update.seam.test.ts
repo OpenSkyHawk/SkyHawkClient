@@ -569,6 +569,35 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     })
   })
 
+  it('history.reopened (#177): opened before the first roster after a cut-off close, it follows the row', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    gw.uploader.stepMs = 500
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    const done = app.invoke(CTRL.updateStart)
+    await gw.run(1_000)
+    gw.unplug()
+    await gw.run(10_000, 100) // it finishes meanwhile
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.roster(false)
+    gw.plug()
+    await gw.run(3_000)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ phase: 'confirm' })
+    expect(update(app)!.from).toBeUndefined()
+    gw.roster(true)
+    await gw.run(8_000)
+    expect(fwRow(app, 'cockpit')).toMatchObject({ version: '0.3.0' })
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+    await runUpdate(app, gw, 8_000)
+    expect(update(app)).toMatchObject({ phase: 'done', from: '0.3.0' })
+    expect(app.lastPush('update:history')!.last).toMatchObject({
+      from: '0.3.0',
+      result: { kind: 'ok' }
+    })
+  })
+
   it('history.record (#177): "from" is what it ran before, though its row changes during the run', async () => {
     const { app, gw } = await launch({ bridge: '0.2.9' })
     app.invoke(CTRL.updateOpen, { kind: 'cockpit' })

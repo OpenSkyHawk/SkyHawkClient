@@ -19,7 +19,8 @@ export interface LeftBehind {
 
 /** One dialog's part of it: what the last attempt left, and where its own attempts report. */
 export interface LeftMemory {
-  known?: LeftBehind
+  /** As it stands now: a roster may drop it while the dialog is open. */
+  readonly known: LeftBehind | undefined
   /** An attempt that may have written ended. */
   ended(r: RunResult, left: UpdateLeft): void
 }
@@ -29,9 +30,14 @@ export class LeftBehinds {
 
   constructor(private readonly now: () => number) {}
 
-  /** A roster came. `fresh`: the target's own row answers a request sent at `t` or later. */
-  rowsCame(fresh: (target: number, t: number) => boolean): void {
+  /**
+   * A roster came. `fresh`: the target's own row answers a request sent at `t` or later. True when
+   * that dropped something.
+   */
+  rowsCame(fresh: (target: number, t: number) => boolean): boolean {
+    const before = this.targets.size
     for (const [target, { t }] of this.targets) if (fresh(target, t)) this.targets.delete(target)
+    return this.targets.size !== before
   }
 
   /** What the last attempt left on `target`, until its row says it. */
@@ -40,8 +46,13 @@ export class LeftBehinds {
   }
 
   memory(target: number): LeftMemory {
-    const known = this.of(target)
-    return { ...(known && { known }), ended: (r, left) => this.ended(target, r, left) }
+    const known = () => this.of(target)
+    return {
+      get known() {
+        return known()
+      },
+      ended: (r, left) => this.ended(target, r, left)
+    }
   }
 
   /** An attempt that may have written ended. One that wrote nothing changes nothing known. */

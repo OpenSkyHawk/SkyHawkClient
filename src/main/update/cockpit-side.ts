@@ -82,10 +82,13 @@ export class CockpitSide {
     this.leftBehind = new LeftBehinds(deps.now)
   }
 
-  /** A roster reply ended (nodes): rows newer than the last attempt take over from what it left. */
-  rosterCame(): void {
+  /**
+   * A roster reply ended (nodes): rows newer than the last attempt take over from what it left. True
+   * when one did: an open dialog may say something else now.
+   */
+  rosterCame(): boolean {
     const boards = this.deps.boards
-    this.leftBehind.rowsCame((target, t) => {
+    return this.leftBehind.rowsCame((target, t) => {
       if (!boards?.wholeRosterSince(t)) return false
       if (target === UPL_TARGET.bridge) return true // it answered, so it runs
       const row = boards.row(target)
