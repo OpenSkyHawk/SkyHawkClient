@@ -35,6 +35,11 @@ export interface CockpitSideState {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
   flashing?: true
+  /**
+   * The last attempt left the cockpit side with no app: silent until its row is back, whatever its
+   * last row names (#177). Known at once, before its silence is noticed.
+   */
+  erased?: true
   /** The version each board won't start, where this client installed it last (#177). */
   crashed?: Record<number, string>
   /** Its silence is expected now (a flash runs, or it returns to its app): not news. */
@@ -360,6 +365,7 @@ export class CockpitSide {
       ...(this.updating && { updating: this.updating }),
       ...(this.board && { board: this.board }),
       ...(this.elsewhere && { flashing: true as const }),
+      ...(this.leftBehind.of(UPL_TARGET.bridge)?.left === 'erased' && { erased: true as const }),
       ...(Object.keys(crashed).length && { crashed }),
       quiet: !!this.updating || !!this.board || !!this.settleTimer || !!this.elsewhere
     }

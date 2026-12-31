@@ -21,6 +21,7 @@ import { parseIdentity } from './firmware-image'
 import type { LeftMemory } from './left-behind'
 import type { FlowView, RunResult, StepReport, UpdateFlow } from './update-flow'
 import { failed, FlashWatch, UploaderRun, type ReadImage, type Settled } from './uploader-run'
+import type { UplInfo } from './uploader/upl-codec'
 import { UplRefused, type FlashEnd, type UploaderClient } from './uploader/uploader-client'
 
 /** The cockpit side's rough time (FP07:459-462: 4.1 s from the bundle on the bench). */
@@ -285,7 +286,7 @@ export class CockpitSideUpdate implements UpdateFlow {
     report.step(this.at('boot'))
     let end: FlashEnd
     try {
-      end = await this.flash(watch)
+      end = await this.flash(info, watch)
     } catch (e) {
       // The bundle is gone (a dev USB side) or was never there: stage the release's image instead.
       if (e instanceof UplRefused && e.reason === 'NOT_STAGED' && !staged) {
@@ -294,7 +295,7 @@ export class CockpitSideUpdate implements UpdateFlow {
         if (r) return r
         report.step(this.at('boot'))
         try {
-          end = await this.flash(watch)
+          end = await this.flash(info, watch)
         } catch (again) {
           return this.refusedAtFlash(again)
         }
@@ -307,8 +308,8 @@ export class CockpitSideUpdate implements UpdateFlow {
   }
 
   /** UPL_FLASH 0 (the bundle, or what this run staged). */
-  private flash(watch: FlashWatch): Promise<FlashEnd> {
-    return this.session.flash(UPL_TARGET.bridge, UPL_TARGET.nodeIdKeep, watch)
+  private flash(before: UplInfo, watch: FlashWatch): Promise<FlashEnd> {
+    return this.session.flash(UPL_TARGET.bridge, UPL_TARGET.nodeIdKeep, before, watch)
   }
 
   /** UPL_FLASH refused: nothing started. */

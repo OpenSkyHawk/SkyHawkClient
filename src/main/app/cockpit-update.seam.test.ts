@@ -28,9 +28,9 @@ const BLOCKS = 32
 const hex = (n: number) => n.toString(16).padStart(2, '0')
 const bytes = (v: string) => v.split('.').map(Number).map(hex).join('')
 
-/** A v4 row: present, healthy, kind `kind`, firmware `v`, a bootloader (or none). */
-const row = (id: number, kind: number, v: string, bootloader = true) =>
-  `_NODE_STATUS ${hex(id)}01000064000a00001e000000${hex(kind)}${bytes(v)}${bootloader ? '01' : '00'}00\n`
+/** A v4 row: present (or not), healthy, kind `kind`, firmware `v`, a bootloader (or none). */
+const row = (id: number, kind: number, v: string, bootloader = true, present = true) =>
+  `_NODE_STATUS ${hex(id)}${hex(+present)}000064000a00001e000000${hex(kind)}${bytes(v)}${bootloader ? '01' : '00'}00\n`
 
 interface Sim {
   /** The USB side's release in HELLO. */
@@ -910,6 +910,63 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     })
   })
 
+  describe('#177 a Retry cut off as the Gateway takes it: the result it keeps', () => {
+    type Launched = Awaited<ReturnType<typeof launch>>
+    /** The cockpit side goes silent; *Retry*, the link lost as UPL_FLASH is taken; then back. */
+    async function retryCutOff({ app, gw }: Launched, powerLost = false) {
+      gw.roster(false)
+      await gw.run(30_000, 100)
+      expect(fwRow(app, 'cockpit').status).toBe('not-responding')
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ fromState: 'not-responding', to: '0.3.0' })
+      gw.cutOnFlash()
+      const done = app.invoke(CTRL.updateStart)
+      await gw.run(5_000) // it finishes meanwhile
+      expect(update(app)!.note).toEqual({ kind: 'cut-off' })
+      if (powerLost) gw.uploader.powerCycle()
+      gw.roster(true)
+      gw.plug()
+      await gw.run(14_000, 50)
+      await done
+      return update(app)
+    }
+    /** An update to 0.3.0 before it, so that is the result the Gateway keeps already. */
+    async function updatedBefore() {
+      const r = await launch({ bridge: '0.2.9' })
+      r.app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      await runUpdate(r.app, r.gw)
+      expect(update(r.app)).toMatchObject({ phase: 'done' })
+      r.app.invoke(CTRL.updateClose)
+      await r.gw.run(6_000, 100)
+      return r
+    }
+    const UNPROVEN = { phase: 'fail', failure: { kind: 'no-confirmation' } }
+
+    it('one it didn’t hold before is this flash’s: done, in the history too', async () => {
+      const r = await launch({ bridge: '0.3.0' })
+      expect(await retryCutOff(r)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+      expect(r.app.lastPush('update:history')!.last).toMatchObject({ result: { kind: 'ok' } })
+    })
+
+    it('a failed one is this flash’s too', async () => {
+      const r = await launch({ bridge: '0.3.0' })
+      r.gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+      expect(await retryCutOff(r)).toMatchObject({
+        phase: 'fail',
+        failure: { kind: 'write-failed' },
+        after: 'erased'
+      })
+    })
+
+    it('the same one as before proves nothing: no confirmation', async () => {
+      expect(await retryCutOff(await updatedBefore())).toMatchObject(UNPROVEN)
+    })
+
+    it('none, the USB side having lost power, proves nothing: no confirmation', async () => {
+      expect(await retryCutOff(await updatedBefore(), true)).toMatchObject(UNPROVEN)
+    })
+  })
+
   it('bridge.busy-calibration: a calibration session on the Gateway refuses UPL_FLASH', async () => {
     const { app, gw } = await launch({ bridge: '0.2.9' })
     gw.uploader.calibrationSession = true
@@ -1039,6 +1096,30 @@ describe('#177 the Gateway sheet: Install version… on each side', { timeout: 3
     expect(install(app).usb.blocked).toBeUndefined()
   })
 
+  it('a failed write: the side reads as silent at once, not as what it ran, until its row is back', async () => {
+    const r = await launch(LEVEL)
+    const { app, gw, sim } = r
+    await pickCockpit(r, '0.4.0')
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    await finish(r)
+    expect(update(app)).toMatchObject({ failure: { kind: 'write-failed' }, after: 'erased' })
+    app.invoke(CTRL.updateClose) // *Install another version…*
+    const erased = () => {
+      expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'not-responding', action: 'retry' })
+      expect(fwRow(app, 'cockpit').version).toBeUndefined()
+      expect(install(app).cockpit!.blocked).toBe('cockpit-silent')
+      expect(listed(app, 'cockpit')).toEqual(['0.5.0', '0.4.0', '0.3.0'])
+      expect(install(app).usb.blocked).toBeUndefined()
+    }
+    erased()
+    await gw.run(30_000, 100) // its silence noticed: nothing changes
+    erased()
+    sim.bridge = '0.5.0'
+    await gw.run(12_000, 100)
+    expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'ok', version: '0.5.0' })
+    expect(listed(app, 'cockpit')).toEqual(['0.4.0', '0.3.0'])
+  })
+
   it('no bootloader: nothing to install on the cockpit side', async () => {
     const { app } = await launch({ ...LEVEL, bootloader: false })
     expect(install(app).cockpit).toBeUndefined()
@@ -1150,6 +1231,33 @@ describe('#177 the Gateway sheet: Install version… on each side', { timeout: 3
       majors: { gateway: 1, stays: [{ version: '0.4.0' }] }
     })
     expect(update(app)!.manual).toBeUndefined()
+  })
+
+  it('rollback.guard: Retry of a silent cockpit side warns by what the boards last reported', async () => {
+    const o = { usb: '1.0.0', bundle: '1.0.0', bridge: '0.4.0', panel: '0.4.0' }
+    const { app, gw } = await launch(o)
+    gw.roster(false)
+    await gw.run(30_000, 100)
+    expect(fwRow(app, 'cockpit').status).toBe('not-responding')
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({
+      fromState: 'not-responding',
+      canStart: false,
+      majors: { gateway: 1, stays: [{ version: '0.4.0' }] }
+    })
+    app.invoke(CTRL.updateAck, true)
+    expect(update(app)!.canStart).toBe(true)
+  })
+
+  it('rollback.guard: a board that was offline before the silence isn’t counted', async () => {
+    const o = { usb: '1.0.0', bundle: '1.0.0', bridge: '0.4.0', panel: '0.4.0' }
+    const { app, gw } = await launch(o)
+    app.serial.receive(row(1, 1, '0.4.0', true, false))
+    gw.roster(false)
+    await gw.run(30_000, 100)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ fromState: 'not-responding', canStart: true })
+    expect(update(app)!.majors).toBeUndefined()
   })
 
   it('joined flash: another version’s, left running, is waited out; then this one is installed', async () => {

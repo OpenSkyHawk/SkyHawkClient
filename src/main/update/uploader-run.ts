@@ -212,13 +212,20 @@ export class UploaderRun {
   }
 
   /**
-   * UPL_FLASH `target`. With no answer to it nor to the UPL_INFO after it (the link went as it was
+   * UPL_FLASH `target`. `before`: the uploader as read just before it, whose kept result is not this
+   * flash's (`settle`). With no answer to it nor to the UPL_INFO after it (the link went as it was
    * sent), whether it started is unknown: the run waits for the Gateway and reads UPL_INFO, as after
    * any loss of contact — it may be flashing.
    * @throws UplRefused: nothing started.
    */
-  async flash(target: number, newNodeId: number, watch: FlashWatch): Promise<FlashEnd> {
+  async flash(
+    target: number,
+    newNodeId: number,
+    before: UplInfo,
+    watch: FlashWatch
+  ): Promise<FlashEnd> {
     this.sent = true
+    watch.keptBefore = outcomeOf(before)
     try {
       const end = await this.uploader.flash(target, newNodeId, watch.status)
       watch.started = true
@@ -274,7 +281,10 @@ export class UploaderRun {
         continue
       }
       // The USB side restarted: its uploader lost the session and the result (RAM only).
-      return info.lastResult === 'NONE' ? { powerCycled: true } : { outcome: outcomeOf(info) }
+      if (info.lastResult === 'NONE') return { powerCycled: true }
+      const outcome = outcomeOf(info)
+      watch.kept(outcome)
+      return { outcome }
     }
   }
 
@@ -426,6 +436,8 @@ export class FlashWatch {
    * keeps may be an earlier flash's, of the same target too.
    */
   started = false
+  /** The result the uploader kept before this flash was sent; undefined: none was sent, or read. */
+  keptBefore?: UplOutcome
   private pct = 0
   /** The retry the note names (0: none yet), and whether its write is through. */
   private attempt = 0
@@ -441,6 +453,18 @@ export class FlashWatch {
   /** The erase may have happened: seen, or not seen but statuses were missed. */
   get mayBeErased(): boolean {
     return this.erased || this.partial
+  }
+
+  /**
+   * The result the uploader keeps once contact is back. It changes only as a flash ends
+   * (Uploader.cpp finish), so one for this target that it didn't keep before is this flash's: it was
+   * taken. The same one again says nothing.
+   */
+  kept(now: UplOutcome): void {
+    const was = this.keptBefore
+    if (!was || now.target !== this.target) return
+    const same = was.result === now.result && was.target === now.target && was.fw === now.fw
+    if (!same) this.started = true
   }
 
   readonly status = (s: UplStatus): void => {

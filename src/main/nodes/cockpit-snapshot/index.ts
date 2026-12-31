@@ -49,7 +49,8 @@ import {
   firmwareSheet,
   gatewayFirst,
   type FirmwareInputs,
-  type GatewayFirst
+  type GatewayFirst,
+  isCockpitSilent
 } from './firmware-sheet'
 import { boardZones } from '../power-zone'
 import { boardOpens, cockpitMembers } from './members'
@@ -107,7 +108,7 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
   const f = i.firmware ?? {}
   const install = {
     live,
-    cockpitSilent: !!i.device.gateway?.cockpitSide,
+    cockpitSilent: isCockpitSilent(i.device, f),
     updating: !!f.cockpitUpdating || !!f.boardUpdating || !!f.flashing,
     saved: f.saved
   }

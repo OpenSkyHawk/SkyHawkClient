@@ -308,7 +308,7 @@ export class BoardUpdate implements UpdateFlow {
     const watch = new FlashWatch(this, report, this.nodeId)
     let end: FlashEnd
     try {
-      end = await this.session.flash(this.nodeId, UPL_TARGET.nodeIdKeep, watch)
+      end = await this.session.flash(this.nodeId, UPL_TARGET.nodeIdKeep, info, watch)
     } catch (e) {
       if (!(e instanceof UplRefused)) throw e
       return e.reason === 'BUSY'

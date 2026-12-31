@@ -1139,6 +1139,22 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
     expect(update(app)!.canStart).toBe(true)
   })
 
+  it('decision D: cut off as the Gateway takes it, the result it keeps since is this flash’s', async () => {
+    const { app, gw } = await launch({
+      ...LEVEL,
+      pdu: { version: '0.3.0', bootState: BOOT_STATE.APP_UNSTABLE }
+    })
+    await pick(app, gw, '0.3.0')
+    gw.cutOnFlash()
+    const done = app.invoke(CTRL.updateStart)
+    await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+    await gw.run(24_000, 100) // it finishes meanwhile
+    gw.plug()
+    await gw.run(16_000, 50)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+  })
+
   it.each([
     ['needs firmware', BOOT_STATE.APP_INVALID, 'needs-firmware', 'needs-firmware'],
     ['won’t start', BOOT_STATE.APP_UNSTABLE, 'wont-start', 'no-confirmation']

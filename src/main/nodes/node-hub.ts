@@ -89,6 +89,7 @@ import {
   type MappingFileIO
 } from './mapping-store'
 import { CockpitSnapshotHost } from './cockpit-host'
+import { boardFirmware } from './cockpit-snapshot/views'
 import type { GatewayFirst } from './cockpit-snapshot'
 import { MappingSequences } from './mapping-sequence'
 
@@ -145,6 +146,8 @@ export interface CockpitSideInput {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run follows: its USB side isn't offered an update. */
   flashing?: true
+  /** Its last update left it with no app: silent, before the silence is noticed (#177). */
+  erased?: true
   /** The version each board won't start, where this client installed it last (#177). */
   crashed?: Readonly<Record<number, string>>
   quiet: boolean
@@ -364,6 +367,7 @@ export class NodeHub implements NodeLineSink {
       cockpitUpdating: s.updating,
       boardUpdating: s.board,
       flashing: s.flashing,
+      cockpitErased: s.erased,
       crashed: s.crashed
     })
   }
@@ -446,23 +450,20 @@ export class NodeHub implements NodeLineSink {
   /**
    * The boards in your cockpit, on the bus now, on another major than `major`: what the Gateway's
    * cockpit side runs, or will after its update (#171, #177). One its bootloader holds runs none.
+   * While the cockpit side is silent no board is known: then as each last reported on this link.
    */
   offMajor(major: number, exceptNodeId?: number): { name: string; version: string }[] {
-    return this.cockpit
-      .state()
-      .views.filter(
-        ({ entry: e, firmware }) =>
-          e.nodeId !== exceptNodeId &&
-          e.source !== 'new' &&
-          e.availability === 'online' &&
-          !firmware.boot &&
-          !!firmware.version &&
-          firmware.version.major !== major
-      )
-      .map(({ entry, firmware: { version: v } }) => ({
-        name: entry.name,
-        version: `${v!.major}.${v!.minor}.${v!.patch}`
-      }))
+    const last = this.cockpitSilent
+      ? new Map(this.roster.snapshot().map((n) => [n.nodeId, n]))
+      : undefined
+    return this.cockpit.state().views.flatMap(({ entry: e, firmware }) => {
+      if (e.nodeId === exceptNodeId || e.source === 'new') return []
+      const status = last?.get(e.nodeId)
+      if (last ? !status?.present : e.availability !== 'online') return []
+      const { boot, version: v } = last ? boardFirmware({ ...e, status }) : firmware
+      if (boot || !v || v.major === major) return []
+      return [{ name: e.name, version: `${v.major}.${v.minor}.${v.patch}` }]
+    })
   }
 
   /** The cockpit side sends no status while its USB side answers (#187): no board is known. */
