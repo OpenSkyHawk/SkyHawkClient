@@ -116,9 +116,10 @@ export type ImageRefusal = IdentityRefusal | 'damaged' | 'wrong-board' | 'wrong-
 export type ImageCheck = { ok: true; id: ImageIdentity } | { ok: false; why: ImageRefusal }
 
 /**
- * Check an image before it is staged: readable, intact, and built for `want`. The kind is compared
- * with the constant the caller passes (e.g. NODE_KINDS.BRIDGE), never with a board's live row: a
- * board that isn't responding has no row, and a freshly booted one reads UNKNOWN.
+ * Check an image before it is staged: readable, intact, and built for `want`. The caller says which
+ * kind the board is: NODE_KINDS.BRIDGE for node 0, and for a board on the bus (#175) what it
+ * reports, else what is stored for it — never a live row alone: a board that isn't responding has
+ * none, and a freshly booted one reads UNKNOWN.
  */
 export function checkImageFor(bytes: Uint8Array, want: ImageWant): ImageCheck {
   const r = parseIdentity(bytes)

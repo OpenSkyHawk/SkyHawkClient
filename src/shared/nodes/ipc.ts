@@ -512,6 +512,9 @@ export const BOOT_CHIP: Record<BootTrouble, string> = {
   'wont-start': 'WON’T START'
 }
 
+/** A board only a programmer updates: the Firmware sheet's line, and what blocks a board's update. */
+export const NO_BOOTLOADER = 'no bootloader — update it with a programmer'
+
 export interface AttentionItem {
   key: string
   nodeId: number
@@ -865,7 +868,8 @@ export interface FirmwareRow {
   gatewayMajor?: number
   /**
    * The cockpit side (#187): the version it is compared with or updated to — the one the USB side
-   * carries (`bundled`), else the saved release.
+   * carries (`bundled`), else the saved release. A board: the version its running update installs
+   * (#175).
    */
   to?: string
   /** The cockpit side's target is the one its USB side carries (#187). */
@@ -879,9 +883,10 @@ export interface FirmwareRow {
   attention: boolean
   /**
    * The row's button (#173: the Gateway's USB side, while it is behind the saved release or waits
-   * in its update drive; #187: the cockpit side): *Update*, *Retry* (`retry`: the cockpit side
-   * doesn't respond), or *Update the USB side first* (`usb-first`: the USB side is behind the
-   * release, and its firmware carries the cockpit side's). The boards' (#175) come with their flow.
+   * in its update drive; #187: the cockpit side; #175: a board the release has an image for):
+   * *Update*, *Retry* (`retry`: the cockpit side doesn't respond, or a bootloader holds the board),
+   * or *Update the USB side first* (`usb-first`: the USB side is behind the release, and its
+   * firmware carries the cockpit side's). None on any row while an update through the Gateway runs.
    */
   action?: 'update' | 'retry' | 'usb-first'
 }
@@ -1023,6 +1028,8 @@ export interface CockpitSnapshot {
    * ↻ and the plan its hint.
    */
   cockpitUpdating: boolean
+  /** The board this client updates now, by NODE_ID (#175): its tile or PDU header shows ↻, no other. */
+  boardUpdating?: number
 }
 
 /** Connected nodes' line while the bus reports nothing at all (NodesSummary `empty`). */

@@ -5,10 +5,11 @@ import { useUpdateStore } from './store'
 import { updateView } from './update-view'
 
 /**
- * The firmware update dialog (#173; the shared dialog #187 and #175 reuse): confirm, run, failure,
+ * The firmware update dialog (#173; shared by the cockpit side, #187, and the boards, #175): confirm, run, failure,
  * result. Main runs the update and pushes each state (`update:state`); this only words it. The
  * app hands in what other topics do: *Stop relay* (dcs) and *Check for updates* (releases).
- * *Update the USB side first* (#187) opens this topic's own USB-side update.
+ * *Update the USB side first* (#187), and before a board *Update the Gateway* or *Update cockpit
+ * side* (#175), open this topic's own updates.
  */
 export function UpdateDialog(props: DialogProps) {
   const s = useUpdateStore((st) => st.update)
@@ -85,13 +86,22 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
                         Stop relay
                       </button>
                     )}
-                    {c.fix === 'usb-first' && (
+                    {(c.fix === 'usb-first' || c.fix === 'gateway-first') && (
                       <button
                         className="toolbtn"
                         style={{ marginLeft: 'auto' }}
                         onClick={() => openUpdate({ kind: 'usb' })}
                       >
-                        Update the USB side first
+                        {c.fix === 'usb-first' ? 'Update the USB side first' : 'Update the Gateway'}
+                      </button>
+                    )}
+                    {c.fix === 'cockpit-first' && (
+                      <button
+                        className="toolbtn"
+                        style={{ marginLeft: 'auto' }}
+                        onClick={() => openUpdate({ kind: 'cockpit' })}
+                      >
+                        Update cockpit side
                       </button>
                     )}
                     {c.fix === 'check-releases' && (
@@ -107,15 +117,17 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
                   </div>
                 ))}
               </div>
-              {v.halves && (
+              {v.warns.length > 0 && (
                 <>
                   <div className="up__chk up__flags">
-                    <div className="up__flag--warn">
-                      <i>!</i>
-                      <span>
-                        <b>Gateway halves differ</b> — {v.halves}
-                      </span>
-                    </div>
+                    {v.warns.map((w) => (
+                      <div key={w.title} className="up__flag--warn">
+                        <i>!</i>
+                        <span>
+                          <b>{w.title}</b> — {w.text}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                   <div className="up__ack">
                     <button
@@ -134,12 +146,14 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
                 </>
               )}
               <div className="up__tips">
-                <div>
-                  <i>i</i>
-                  <span>
-                    <b>{v.note.title}</b> — {v.note.text}
-                  </span>
-                </div>
+                {v.notes.map((n) => (
+                  <div key={n.title}>
+                    <i>i</i>
+                    <span>
+                      <b>{n.title}</b> — {n.text}
+                    </span>
+                  </div>
+                ))}
               </div>
             </>
           )}

@@ -3,6 +3,7 @@
 // this only words them, as the design's `fwInfo` table draws them (CockpitMap.dc.html:837-850).
 import {
   BOOT_CHIP,
+  NO_BOOTLOADER,
   type BoardPanel,
   type FirmwareBanner,
   type FirmwareRow,
@@ -24,9 +25,12 @@ export interface FirmwareRowView {
   sub: string
   /** The board it opens (its panel); a Gateway side opens nothing yet (#177's Gateway sheet). */
   opens?: number
-  /** Its button (#173: the Gateway's USB side; #187: its cockpit side), as main offers it. */
+  /** Its button, as main offers it: the Gateway’s sides (#173, #187) or a board (#175). */
   update?: true
-  /** The button's words: *Retry* when the cockpit side doesn't respond (#187), else *Update*. */
+  /**
+   * The button's words: *Retry* when the cockpit side doesn't respond (#187) or a bootloader holds
+   * the board (#175), else *Update*.
+   */
   button?: 'Update' | 'Retry'
   /** What it opens: the row's own update, or the USB side's first (#187). */
   action?: 'update' | 'retry' | 'usb-first'
@@ -55,7 +59,9 @@ function sub(r: FirmwareRow, target: string | undefined): string {
   const to = r.to ?? target
   switch (r.status) {
     case 'updating':
-      return `${r.version ?? 'not responding'} → ${to}`
+      if (r.nodeId === undefined) return `${r.version ?? 'not responding'} → ${to}`
+      // A board (#175): a retry has no version to come from.
+      return r.version ? `${r.version} → ${to}` : `→ ${to}`
     case 'paused':
       return 'Gateway cockpit side updating'
     case 'not-responding':
@@ -71,7 +77,7 @@ function sub(r: FirmwareRow, target: string | undefined): string {
     case 'not-reported':
       return r.notReported ? 'version not reported' : ''
     case 'manual':
-      return `${v} · no bootloader — update it with a programmer`
+      return `${v} · ${NO_BOOTLOADER}`
     case 'mismatch':
       return `${v} · the Gateway is on ${r.gatewayMajor}.x`
     case 'custom':
@@ -114,6 +120,8 @@ export interface BoardFirmwareView {
   chipCls?: string
   /** No bootloader, offline too: the warning box with *About the bootloader ↗*. */
   noBootloader: boolean
+  /** Its update (#175), as its Firmware sheet row offers it. */
+  button?: { label: string; action: NonNullable<FirmwareRow['action']> }
   note?: string
 }
 
@@ -123,7 +131,7 @@ function boardNote(r: FirmwareRow): string | undefined {
     case 'off':
       return r.version ? 'Offline — it can be updated once it reports again.' : undefined
     case 'mismatch':
-      return 'Boards on a different major version than the Gateway don’t work together on the bus.'
+      return `Boards on a different major version than the Gateway don’t work together on the bus.${r.action ? ' Update it to match.' : ''}`
     case 'paused':
       return 'Paused while the Gateway’s cockpit side updates.'
     // With no image in the release, the chip alone (#177 adds From file…).
@@ -138,7 +146,8 @@ function boardNote(r: FirmwareRow): string | undefined {
   }
 }
 
-export function boardFirmwareView(fw: BoardPanel['firmware']): BoardFirmwareView {
+/** `target`: the release the sheet compares with, for the button. */
+export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): BoardFirmwareView {
   const r = fw.row
   const quiet =
     !r ||
@@ -152,6 +161,12 @@ export function boardFirmwareView(fw: BoardPanel['firmware']): BoardFirmwareView
     installed: fw.installed,
     ...(chip && { chip, chipCls }),
     noBootloader: !!fw.noBootloader,
+    ...(r?.action && {
+      button: {
+        label: r.action === 'retry' ? 'Retry the update' : `Update to ${target}`,
+        action: r.action
+      }
+    }),
     ...(note && { note })
   }
 }

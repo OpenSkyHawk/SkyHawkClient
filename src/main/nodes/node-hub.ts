@@ -8,6 +8,7 @@
 import type {
   AdoptRequest,
   AdoptSpec,
+  BootTrouble,
   MappedNode,
   MappingPatch,
   NodeDefaults,
@@ -30,6 +31,7 @@ import type { ReleaseTarget } from '@shared/releases'
 import {
   GatewayWatch,
   isLinkUp,
+  reportedVersion,
   type GatewayRecovery,
   type LinkRider,
   type NodeLineSink
@@ -84,6 +86,7 @@ import {
   type MappingFileIO
 } from './mapping-store'
 import { CockpitSnapshotHost } from './cockpit-host'
+import type { GatewayFirst } from './cockpit-snapshot'
 import { MappingSequences } from './mapping-sequence'
 
 /** Port: the debug log, handed in by app (debug.log lives in app). */
@@ -129,14 +132,26 @@ export interface NodeHubDeps {
 
 /**
  * The Gateway's cockpit side as the update topic knows it (#187): whether its USB side has the
- * uploader, the bundled cockpit-side version, an update of it running, and whether its silence is
- * expected now.
+ * uploader, the bundled cockpit-side version, an update of it or of a board (#175) running, and
+ * whether its silence is expected now.
  */
 export interface CockpitSideInput {
   uploader: boolean
   bundled?: string
   updating?: { from?: string; to: string }
+  board?: { nodeId: number; from?: string; to: string }
+  /** The Gateway flashes something no run follows: its USB side isn't offered an update. */
+  flashing?: true
   quiet: boolean
+}
+
+/** A board as its update needs it (#175): only while its Firmware sheet row offers one. */
+export interface BoardToUpdate {
+  name: string
+  kind?: NodeKind
+  version?: string
+  boot?: BootTrouble
+  mismatch?: true
 }
 
 /** Shortest gap between takes of the PDU pages. ~3 PDUs send ~3 frames/s between them. */
@@ -305,6 +320,8 @@ export class NodeHub implements NodeLineSink {
    * restarted bridge's short roster) and the Gateway's silence is not news; then the next whole
    * roster after a poll period judges the boards. The poll goes on: the Gateway drops it while
    * flashing, and its rows tell a run that lost its result what the cockpit side runs now.
+   * A board's update (#175) holds nothing: no roster reply comes while the Gateway flashes, so none
+   * can call a board absent.
    */
   cockpitSide(s: CockpitSideInput): void {
     this.gateway.cockpitSide({ uploader: s.uploader, quiet: s.quiet })
@@ -316,8 +333,74 @@ export class NodeHub implements NodeLineSink {
     }
     this.cockpit.firmwareChanged({
       bridge: { uploader: s.uploader, ...(s.bundled && { bundled: s.bundled }) },
-      cockpitUpdating: s.updating
+      cockpitUpdating: s.updating,
+      boardUpdating: s.board,
+      flashing: s.flashing
     })
+  }
+
+  // ── a board's update (#175; update's BoardPorts, wired by app) ────────────
+
+  /**
+   * The board, while its Firmware sheet row offers *Update* or *Retry* — the sheet's own rule, so
+   * the dialog opens for nothing the sheet doesn't offer. Its kind is what it reports, else what is
+   * stored for it (kindOf).
+   */
+  boardToUpdate(nodeId: number): BoardToUpdate | undefined {
+    const snap = this.cockpit.state()
+    const row = snap.firmware.rows.find((r) => r.nodeId === nodeId)
+    if (!row?.action) return undefined
+    const kind = this.kindOf(nodeId)
+    const boot = snap.views.find((v) => v.entry.nodeId === nodeId)?.firmware.boot
+    return {
+      name: row.name,
+      ...(isAdoptableKind(kind) && { kind }),
+      ...(row.version && { version: row.version }),
+      ...(boot && { boot }),
+      ...(row.status === 'mismatch' && { mismatch: true as const })
+    }
+  }
+
+  /** A board's row as the bus last gave it: what an update's result is judged from. */
+  boardRow(nodeId: number): { present: boolean; version?: string; bootState: number } | undefined {
+    const n = this.rosterRows().find((r) => r.nodeId === nodeId)
+    if (!n) return undefined
+    const v = reportedVersion(n)
+    return {
+      present: n.present,
+      ...(v && { version: `${v.major}.${v.minor}.${v.patch}` }),
+      bootState: n.bootState
+    }
+  }
+
+  /** A whole roster has come to a request sent at `t` or later. */
+  wholeRosterSince(t: number): boolean {
+    return !this.cockpitSilent && this.roster.wholeSince(t)
+  }
+
+  /**
+   * What the Gateway updates before any board: the Firmware sheet's rule (firmware-sheet's
+   * gatewayFirst).
+   */
+  gatewayFirst(): GatewayFirst | undefined {
+    return this.cockpit.gatewayFirst()
+  }
+
+  /** The boards in your cockpit, on the bus now, on another major than the Gateway (#171). */
+  offMajor(exceptNodeId: number): { name: string; version: string }[] {
+    return this.cockpit
+      .state()
+      .views.filter(
+        ({ entry: e, firmware }) =>
+          e.nodeId !== exceptNodeId &&
+          e.source !== 'new' &&
+          e.availability === 'online' &&
+          firmware.mismatch
+      )
+      .map(({ entry, firmware: { version: v } }) => ({
+        name: entry.name,
+        version: v ? `${v.major}.${v.minor}.${v.patch}` : ''
+      }))
   }
 
   /** The cockpit side sends no status while its USB side answers (#187): no board is known. */

@@ -3426,6 +3426,11 @@ button.tile2:hover {
   color: var(--muted-2);
   box-shadow: inset 3px 0 0 var(--muted-3);
 }
+/* its firmware update runs (#175), beside its state's class */
+.tile2--upd {
+  border-color: rgba(30, 143, 255, 0.6);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
 .tile2--dim {
   opacity: 0.22;
 }
@@ -4028,6 +4033,10 @@ select.input {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+/* a board's own update button, across its Firmware section (#175) */
+.fw__main {
+  width: 100%;
 }
 .fw__doc {
   color: inherit;

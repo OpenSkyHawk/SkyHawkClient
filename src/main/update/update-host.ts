@@ -3,7 +3,7 @@
 // `update:state` after every change; the renderer only words it.
 //
 // A target supplies its own steps, checks and run (update-flow.ts: the Gateway's USB side, #173,
-// and its cockpit side, #187; #175's boards add theirs); the host owns what every update shares:
+// its cockpit side, #187, and the boards, #175); the host owns what every update shares:
 // the relay check, *I understand*, one update at a time, the phase and the progress, Retry from
 // where the failure says, and Close. The USB side's drive watch stays here too: it runs while no
 // update does.
@@ -41,7 +41,7 @@ export interface UpdateHostDeps {
   release(): ReleaseTarget | undefined
   /** Everything the USB side's update needs. */
   usb: UsbSidePorts
-  /** Everything the cockpit side's needs (#187); none: no cockpit-side updates. */
+  /** Everything the cockpit side's needs (#187), and the boards' (#175); none: neither updates. */
   cockpit?: CockpitSideDeps
   /** Update drives mounted while the link is down changed (the Firmware sheet's row, NodeHub). */
   drivesChanged?(count: number): void
@@ -81,7 +81,16 @@ export class UpdateHost {
     private readonly emit: Emit<keyof UpdatePushChannels>,
     private readonly deps: UpdateHostDeps
   ) {
-    if (deps.cockpit) this.cockpit = new CockpitSide(deps.cockpit)
+    const c = deps.cockpit
+    if (!c) return
+    this.cockpit = new CockpitSide({
+      ...c,
+      // The uploader answered, or the link's went: a confirm step waiting on it says so.
+      publish: (state) => {
+        c.publish(state)
+        if (this.open?.phase === 'confirm') this.push()
+      }
+    })
   }
 
   /** HELLO answered on a connect, or didn't (hid/calibration's usbFirmware). */
@@ -205,7 +214,10 @@ export class UpdateHost {
       phase: o.phase,
       checks,
       ack: o.ack,
-      canStart: checks.every((c) => c.ok) && (!view.halves || o.ack),
+      canStart:
+        checks.every((c) => c.ok) &&
+        ((!view.halves && !view.majors) || o.ack) &&
+        !(flow.target.kind === 'usb' && this.cockpit?.flashing() === 'unread'),
       estimateSec: flow.estimateSec,
       steps,
       pct:
@@ -235,7 +247,7 @@ export class UpdateHost {
    */
   openUpdate(target: UpdateTargetRef): void {
     if (this.open?.phase === 'run') return
-    const flow = target.kind === 'cockpit' ? this.cockpitFlow() : this.usbFlow()
+    const flow = this.flowFor(target)
     if (!flow) return
     this.open = {
       flow,
@@ -253,6 +265,17 @@ export class UpdateHost {
     })
   }
 
+  private flowFor(target: UpdateTargetRef): UpdateFlow | undefined {
+    switch (target.kind) {
+      case 'usb':
+        return this.usbFlow()
+      case 'cockpit':
+        return this.cockpitFlow()
+      case 'node':
+        return this.cockpit?.boardFlow(target.nodeId, this.deps.release())
+    }
+  }
+
   /**
    * The USB side's update to the release the sheet compares with: none with nothing saved. No
    * port, but an update drive is mounted: the Gateway waits in it, and the update starts at the
@@ -268,7 +291,8 @@ export class UpdateHost {
       linkUp: () => this.deps.linkUp(),
       drives: () => this.drives,
       release: () => this.deps.release(),
-      cockpitMajor: () => this.deps.cockpitMajor()
+      cockpitMajor: () => this.deps.cockpitMajor(),
+      flashing: () => this.cockpit?.flashing() === 'yes'
     })
   }
 
@@ -307,6 +331,7 @@ export class UpdateHost {
       if (!o.flow.detachable?.()) return
       o.flow.detach?.()
       this.open = undefined
+      this.cockpit?.leftRunning()
       this.watchDrives()
       this.push()
       return

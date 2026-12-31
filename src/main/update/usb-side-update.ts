@@ -80,6 +80,8 @@ export interface UsbSideDialog {
   drives(): number
   release(): ReleaseTarget | undefined
   cockpitMajor(): number | undefined
+  /** The Gateway still flashes something no run here follows (CockpitSide): it must not restart. */
+  flashing(): boolean
 }
 
 const major = (v: string) => Number(v.split('.')[0])
@@ -146,6 +148,7 @@ export class UsbSideUpdate implements UpdateFlow {
             ...(drives !== 1 && { problem: drives ? ('many' as const) : ('none' as const) })
           }
         : { kind: 'link', ok: d.linkUp() },
+      ...(!d.inDrive && d.flashing() ? [{ kind: 'flashing' as const, ok: false as const }] : []),
       {
         kind: 'image',
         ok: !!release && release.version === this.to && release.hasImage({ side: 'usb' }),

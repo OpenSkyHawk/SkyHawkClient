@@ -45,10 +45,12 @@ describe('update dialog words: the Gateway cockpit side (#187)', () => {
       'No calibration session open',
       'Carried by the Gateway’s firmware'
     ])
-    expect(v.note).toEqual({
-      title: 'The whole cockpit pauses',
-      text: 'every board’s input goes through the Gateway’s cockpit side. About 5 s; the boards’ warning LEDs light briefly.'
-    })
+    expect(v.notes).toEqual([
+      {
+        title: 'The whole cockpit pauses',
+        text: 'every board’s input goes through the Gateway’s cockpit side. About 5 s; the boards’ warning LEDs light briefly.'
+      }
+    ])
     expect(v.foot).toBe('about 5 s')
     expect(v.startLabel).toBe('Update to 1.0.1')
   })
@@ -156,5 +158,192 @@ describe('update dialog words: the Gateway cockpit side (#187)', () => {
     expect(fail({ kind: 'not-responding' }, 'erased').fail?.text).toBe(
       'the Gateway lost power while its cockpit side was updating, and the cockpit side doesn’t answer now. Retry the update.'
     )
+  })
+})
+
+const BOARD: UpdateState = {
+  target: { kind: 'node', nodeId: 3 },
+  name: 'PDU_Left',
+  boardKind: 'pdu',
+  from: '1.0.0',
+  to: '1.0.1',
+  sizeKb: 33,
+  phase: 'confirm',
+  checks: [
+    { kind: 'relay', ok: true },
+    { kind: 'link', ok: true },
+    { kind: 'uploader', ok: true },
+    { kind: 'cockpit-side', ok: true },
+    { kind: 'calibration', ok: true },
+    { kind: 'image', ok: true, version: '1.0.1' },
+    { kind: 'built-for', ok: true, nodeId: 3 },
+    { kind: 'fits', ok: true, maxKb: 124 }
+  ],
+  ack: false,
+  canStart: true,
+  estimateSec: 5,
+  steps: steps(-1),
+  pct: 0,
+  relayRunning: false
+}
+
+describe('update dialog words: a board (#175)', () => {
+  it('the confirm: its checks, calibration stays, panels pause', () => {
+    const v = updateView(BOARD)
+    expect(v.title).toBe('Update PDU_Left')
+    expect(v.sub).toBe('1.0.0 → 1.0.1 · firmware 1.0.1')
+    expect(v.board.chip).toBe('UPDATE AVAILABLE')
+    expect(v.checks.map((c) => c.text)).toEqual([
+      'DCS relay stopped',
+      'Gateway connected',
+      'No calibration session open',
+      'Firmware 1.0.1 · saved on this computer, checked',
+      'Built for #3 · PDU — matches this board',
+      'Fits the board; the board checks its own flash before anything is erased.'
+    ])
+    expect(v.notes.map((n) => `${n.title} — ${n.text}`)).toEqual([
+      'PDU calibration — stays on the board — a firmware update doesn’t touch it.',
+      'Panels pause — the board restarts once — its panels stop for about 5 s.'
+    ])
+    expect(v.warns).toEqual([])
+    expect(v.foot).toBe('33 KB · about 5 s')
+    expect(v.startLabel).toBe('Update to 1.0.1')
+    expect(updateView({ ...BOARD, boardKind: 'panel' }).notes.map((n) => n.title)).toEqual([
+      'Panels pause'
+    ])
+  })
+
+  it('a retry reads the state, with the sheet’s chip; a mismatch its own', () => {
+    const v = updateView({ ...BOARD, from: undefined, fromState: 'needs-firmware' })
+    expect(v.board).toEqual({
+      name: 'PDU_Left',
+      sub: 'needs firmware → 1.0.1',
+      chip: 'NEEDS FIRMWARE',
+      chipCls: 'vchip--err'
+    })
+    expect(v.startLabel).toBe('Retry the update')
+    expect(updateView({ ...BOARD, fromState: 'wont-start' }).board.chip).toBe('WON’T START')
+    expect(updateView({ ...BOARD, mismatch: true }).board.chip).toBe('MAJOR MISMATCH')
+  })
+
+  it('what the Gateway must update first, with the button that opens it', () => {
+    const failing = (c: UpdateState['checks'][number]) =>
+      updateView({ ...BOARD, checks: [c] }).checks
+    expect(failing({ kind: 'uploader', ok: false })).toEqual([
+      {
+        ok: false,
+        text: 'The Gateway needs newer firmware to update boards — update the Gateway first.',
+        fix: 'gateway-first'
+      }
+    ])
+    expect(failing({ kind: 'cockpit-side', ok: false, first: 'cockpit' })).toEqual([
+      {
+        ok: false,
+        text: 'Update the Gateway’s cockpit side first — it’s behind its USB side.',
+        fix: 'cockpit-first'
+      }
+    ])
+    expect(failing({ kind: 'cockpit-side', ok: false, first: 'usb' })[0]!.fix).toBe('gateway-first')
+    // Nothing here can update it: the words of its row, and no button.
+    expect(failing({ kind: 'cockpit-side', ok: false, first: 'manual' })).toEqual([
+      {
+        ok: false,
+        text: 'Gateway · cockpit side: no bootloader — update it with a programmer.'
+      }
+    ])
+  })
+
+  it('majors: what changes and what stays, one board or several', () => {
+    const v = updateView({
+      ...BOARD,
+      majors: { gateway: 2, change: 1, stays: [{ name: 'Left_Fuel', version: '1.0.0' }] }
+    })
+    expect(v.warns).toEqual([
+      {
+        title: 'Major version mismatch stays',
+        text: 'Left_Fuel stays on 1.0.0 while the Gateway is on 2.x, and won’t work with the rest of the bus.'
+      },
+      {
+        title: 'Major version change',
+        text: 'PDU_Left will be on 1.x while the Gateway is on 2.x. Boards on different major versions don’t work together on the bus.'
+      }
+    ])
+    const two = updateView({
+      ...BOARD,
+      majors: {
+        gateway: 2,
+        stays: [
+          { name: 'A', version: '1.0.0' },
+          { name: 'B', version: '1.0.1' }
+        ]
+      }
+    })
+    expect(two.warns[0]!.text).toMatch(/^A, B stay on 1\.0\.0 \/ 1\.0\.1 while/)
+  })
+
+  it('failures, and no string of the board path names the transport', () => {
+    const fail = (failure: UpdateState['failure'], after?: UpdateState['after']) =>
+      updateView({ ...BOARD, phase: 'fail', steps: steps(1), failure, ...(after && { after }) })
+    expect(fail({ kind: 'needs-firmware', lost: true }, 'erased')).toMatchObject({
+      fail: {
+        title: 'Needs firmware',
+        text: 'the Gateway lost power during the update, so the result was lost. The board waits in its bootloader — Retry finishes it.'
+      },
+      foot: 'Nothing else changed. The board waits in its bootloader.'
+    })
+    expect(fail({ kind: 'needs-firmware' }, 'erased').fail!.text).toBe(
+      'the board waits in its bootloader — Retry finishes it.'
+    )
+    expect(fail({ kind: 'wont-start' }, 'erased').fail).toEqual({
+      title: 'Won’t start',
+      text: 'the new firmware restarted 3 times without starting up properly, so its bootloader stopped starting it.'
+    })
+    expect(fail({ kind: 'no-response' }, 'refused')).toMatchObject({
+      fail: { title: 'No response' },
+      foot: 'Nothing was written. The board goes back to its old firmware within 30 s.'
+    })
+    // A Retry that wrote nothing, after an attempt that did or may have.
+    for (const kind of ['no-response', 'no-bootloader', 'no-answer', 'busy'] as const) {
+      expect(fail({ kind }, 'erased').foot).toBe(
+        'Nothing else changed. The board waits in its bootloader.'
+      )
+      expect(fail({ kind }, 'unknown').foot).toBe('Check its version on the Firmware sheet.')
+    }
+    expect(fail({ kind: 'no-answer' }).foot).toBe('Nothing was written.')
+    const all = [
+      updateView(BOARD),
+      ...(['cockpit', 'usb', 'manual'] as const).map((first) =>
+        updateView({ ...BOARD, checks: [{ kind: 'cockpit-side', ok: false, first }] })
+      ),
+      updateView({ ...BOARD, checks: [{ kind: 'flashing', ok: false }] }),
+      updateView({
+        ...BOARD,
+        majors: { gateway: 2, change: 1, stays: [{ name: 'A', version: '1.0.0' }] }
+      }),
+      updateView({ ...BOARD, phase: 'done', done: { reports: '1.0.1' } }),
+      updateView({ ...BOARD, checks: BOARD.checks.map((c) => ({ ...c, ok: false })) }),
+      updateView({ ...BOARD, phase: 'run', steps: steps(1, 10) }),
+      ...(
+        [
+          { kind: 'no-response' },
+          { kind: 'no-bootloader' },
+          { kind: 'refused', why: 'wrong-id' },
+          { kind: 'refused', why: 'wrong-kind' },
+          { kind: 'refused', why: 'too-big' },
+          { kind: 'wrong-version', reported: '1.0.0' },
+          { kind: 'image', message: 'The saved image of firmware 1.0.1 is damaged.' },
+          { kind: 'unknown-result' },
+          { kind: 'write-failed' },
+          { kind: 'needs-firmware', lost: true },
+          { kind: 'wont-start' },
+          { kind: 'interrupted' },
+          { kind: 'busy' },
+          { kind: 'no-uploader' },
+          { kind: 'no-answer' },
+          { kind: 'no-confirmation' }
+        ] as const
+      ).map((f) => fail(f, 'refused'))
+    ]
+    expect(JSON.stringify(all)).not.toMatch(/\bCAN\b|UART|USB link|serial/i)
   })
 })

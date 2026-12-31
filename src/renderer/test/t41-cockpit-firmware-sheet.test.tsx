@@ -100,8 +100,8 @@ describe('T41 the Firmware button and sheet (#173)', () => {
     )
     expect(rows()).toEqual([
       '↑Gateway · USB sideUPDATE AVAILABLE1.0.0 → 1.0.1Update',
-      '↑PDU_Left · #3UPDATE AVAILABLE1.0.0 → 1.0.1',
-      '↑PDU_Right · #4UPDATE AVAILABLE1.0.0 → 1.0.1',
+      '↑PDU_Left · #3UPDATE AVAILABLE1.0.0 → 1.0.1Update',
+      '↑PDU_Right · #4UPDATE AVAILABLE1.0.0 → 1.0.1Update',
       '!Left_Throttle · #10MANUAL UPDATE ONLY1.0.0 · no bootloader — update it with a programmer',
       '!Right_Doppler · #12MAJOR MISMATCH0.3.0 · the Gateway is on 1.x'
     ])
@@ -110,8 +110,8 @@ describe('T41 the Firmware button and sheet (#173)', () => {
         'Versions as each board reports them. The latest release is saved on this computer, so updates work offline. Panel groups run their own builds; boards without a bootloader need a programmer.'
       )
     ).toBeInTheDocument()
-    // Only the Gateway's USB side updates from here so far (PR 2); the rest come with #187 / #175.
-    expect(within(sheet).getAllByRole('button', { name: 'Update' })).toHaveLength(1)
+    // The USB side and the two PDUs the release has images for; the panel groups have none (#175).
+    expect(within(sheet).getAllByRole('button', { name: 'Update' })).toHaveLength(3)
     expect(within(sheet).queryByRole('button', { name: /^(Retry|From file…)/ })).toBeNull()
   })
 
@@ -121,8 +121,8 @@ describe('T41 the Firmware button and sheet (#173)', () => {
     expect(rows()).toEqual([
       '↑Gateway · USB sideUPDATE AVAILABLE1.0.0 → 1.0.1Update',
       'Gateway · cockpit sideUP TO DATE1.0.1',
-      '↑PDU_Left · #3UPDATE AVAILABLE1.0.0 → 1.0.1',
-      '↑PDU_Right · #4UPDATE AVAILABLE1.0.0 → 1.0.1',
+      '↑PDU_Left · #3UPDATE AVAILABLE1.0.0 → 1.0.1Update',
+      '↑PDU_Right · #4UPDATE AVAILABLE1.0.0 → 1.0.1Update',
       '!Left_Throttle · #10MANUAL UPDATE ONLY1.0.0 · no bootloader — update it with a programmer',
       '!Right_Doppler · #12MAJOR MISMATCH0.3.0 · the Gateway is on 1.x',
       'PDU_Center · #5UP TO DATE1.0.1',

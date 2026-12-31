@@ -26,6 +26,9 @@
 // Where clicking a board goes is that membership too (D6, members.ts boardOpens): its panel while
 // it is in your cockpit, else the Adopt dialog on its NODE_ID.
 //
+// The board this client updates (#175) reads as present and healthy in every section while its run
+// lasts (updating.ts); its Firmware row and its tile say it updates.
+//
 // The Overview, Connection and Settings read their own sections (R3.2b), from the same views and
 // the same strays. The registry's bridge row is "Gateway" (registry-rows.ts registryName).
 import type { DeviceStatus } from '@shared/gateway'
@@ -40,16 +43,24 @@ import type {
 import { adoptRows } from './adopt'
 import { cockpitAttention, strayFlag, strayNew } from './attention'
 import { cockpitBand, totalWatts } from './band'
-import { firmwareBanner, firmwareSheet, type FirmwareInputs } from './firmware-sheet'
+import {
+  firmwareBanner,
+  firmwareSheet,
+  gatewayFirst,
+  type FirmwareInputs,
+  type GatewayFirst
+} from './firmware-sheet'
 import { boardZones } from '../power-zone'
 import { boardOpens, cockpitMembers } from './members'
 import { boardPanels, zoneChoices } from './panels'
 import { planZones } from './plan-zones'
 import { settingsNodes } from './registry-rows'
 import { nodesSummary, overviewSummary } from './summaries'
+import { whileUpdating } from './updating'
 import { nodeViews } from './views'
 
-export type { FirmwareInputs }
+export { gatewayFirst }
+export type { FirmwareInputs, GatewayFirst }
 
 export interface CockpitSnapshotInput {
   /** The node model as last pushed (`nodes:model`); undefined before the first. */
@@ -75,11 +86,13 @@ export interface CockpitBuild {
 }
 
 export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
-  const views = i.model ? nodeViews(i.model, i.telemetry, i.device.gateway?.firmware) : []
-  const outages = i.model?.outages ?? []
   const live = isLinkUp(i.device.state)
-  const members = cockpitMembers(i.model)
-  const zones = boardZones(i.model?.nodes ?? [], members.get)
+  const updating = live ? i.firmware?.boardUpdating?.nodeId : undefined
+  const model = i.model && whileUpdating(i.model, updating)
+  const views = model ? nodeViews(model, i.telemetry, i.device.gateway?.firmware) : []
+  const outages = model?.outages ?? []
+  const members = cockpitMembers(model)
+  const zones = boardZones(model?.nodes ?? [], members.get)
   // New boards that can't be adopted are active on the bus, so they are warnings (#93) — once an
   // unidentified one has had IDENTIFY_WAIT_MS since it came online to report its kind, so a normal
   // board never flashes. One list for every tab (X3).
@@ -97,7 +110,7 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
     plan: planZones(views, outages, zones),
     band: cockpitBand(views, strays.length, i.peakW),
     attention: cockpitAttention(
-      i.model,
+      model,
       views,
       outages,
       strays,
@@ -114,9 +127,10 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
       firmware: firmwareBanner(firmware, i.firmware?.release)
     },
     nodesCard: nodesSummary(views, outages, strays, zones, live),
-    settings: settingsNodes(i.model, i.registry, live),
+    settings: settingsNodes(model, i.registry, live),
     firmware,
-    cockpitUpdating: live && !!i.firmware?.cockpitUpdating
+    cockpitUpdating: live && !!i.firmware?.cockpitUpdating,
+    ...(updating !== undefined && { boardUpdating: updating })
   }
   return stray.nextAt === undefined ? { snapshot } : { snapshot, nextAt: stray.nextAt }
 }

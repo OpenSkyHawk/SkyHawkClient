@@ -1,11 +1,13 @@
 // The Gateway's cockpit side, as the update topic knows it (#187): what its USB side's uploader
 // said on this connect (whether it has one, the bundled cockpit-side version), whether an update of
-// it runs, and whether its silence is expected (it returns to its app by itself after a refused
+// it or of a board through it runs (#175), and whether its silence is expected (the Gateway answers
+// no roster request while it flashes anything, and it returns to its app by itself after a refused
 // update). Main pushes this to nodes, which shows the Firmware row, pauses the cockpit and holds the
 // roster; the "not responding" rule itself is the Gateway's health (gateway-health), which asks
 // `probe()` whether the USB side still answers.
 import { BOOT } from '@shared/firmware'
 import type { ReleaseTarget } from '@shared/releases'
+import { BoardUpdate, type BoardPorts, type BoardTiming } from './board-update'
 import {
   CockpitSideUpdate,
   type CockpitSidePorts,
@@ -27,7 +29,11 @@ export interface CockpitSideState {
   bundled?: string
   /** An update of the cockpit side runs: the cockpit pauses, the roster holds. */
   updating?: { from?: string; to: string }
-  /** Its silence is expected now (an update runs, or it returns to its app): not news. */
+  /** A board's update runs (#175): that board reads *updating*, the others stay as they are. */
+  board?: { nodeId: number; from?: string; to: string }
+  /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
+  flashing?: true
+  /** Its silence is expected now (a flash runs, or it returns to its app): not news. */
   quiet: boolean
 }
 
@@ -36,11 +42,19 @@ export interface CockpitSideDeps extends CockpitSidePorts {
   /** The cockpit side doesn't respond now (the Gateway's health says so). */
   notResponding(): boolean
   publish(state: CockpitSideState): void
+  /** Everything a board's update needs besides (#175); none: no board updates. */
+  boards?: BoardPorts
+  boardTiming?: Partial<BoardTiming>
   timing?: Partial<CockpitSideTiming>
   uploaderTiming?: Partial<UploaderTiming>
   /** The debug log: the uploader's requests, statuses and result. */
   log?: UplLog
 }
+
+/** How often a flash no run here follows is looked at. Not a firmware value. */
+const ELSEWHERE_MS = 2_000
+/** Looks in a row with no answer before it is taken to have ended (one lost answer isn't that). */
+const ELSEWHERE_MISSES = 3
 
 export class CockpitSide {
   readonly uploader: UploaderClient
@@ -48,7 +62,12 @@ export class CockpitSide {
   private info?: UplInfo | null
   private usb?: string
   private updating?: { from?: string; to: string }
+  private board?: { nodeId: number; from?: string; to: string }
   private settleTimer?: ReturnType<typeof setTimeout>
+  /** The Gateway flashes something no run here follows: looked at again until it ends. */
+  private elsewhere?: ReturnType<typeof setTimeout>
+  /** A run was closed with its flash running; until a read says it ended. */
+  private left = false
   private last = ''
   /** Rises with each connect: a read that lands after the link went is dropped. */
   private connect = 0
@@ -71,6 +90,7 @@ export class CockpitSide {
       (info) => {
         if (n !== this.connect) return
         this.info = info ?? null
+        this.lookElsewhere(info)
         this.publish()
       },
       () => {
@@ -82,6 +102,7 @@ export class CockpitSide {
   /** The link went: nothing is known about this Gateway's uploader until the next connect. */
   linkDown(): void {
     this.connect++
+    this.notElsewhere()
     if (this.info === undefined && this.usb === undefined) return
     this.info = undefined
     this.usb = undefined
@@ -91,7 +112,58 @@ export class CockpitSide {
   /** The USB side answers UPL_INFO now (gateway-health asks, when the roster went silent). */
   async probe(): Promise<boolean> {
     if (!this.info) return false
-    return (await this.uploader.info().catch(() => undefined)) !== undefined
+    const info = await this.uploader.info().catch(() => undefined)
+    if (info) this.lookElsewhere(info)
+    this.publish()
+    return info !== undefined
+  }
+
+  /**
+   * The Gateway flashes while no run here follows it (Close left it to finish on its own, #187): it
+   * answers no roster request until that ends, so its cockpit side's silence is expected.
+   */
+  private lookElsewhere(info: UplInfo | undefined, misses = 0): void {
+    this.notElsewhere()
+    const over = info ? info.state !== 'FLASHING' : !misses || misses >= ELSEWHERE_MISSES
+    if (over) this.left = false
+    if (over || this.updating || this.board) return
+    const n = this.connect
+    this.elsewhere = setTimeout(() => {
+      void this.uploader
+        .info()
+        .catch(() => undefined)
+        .then((now) => {
+          if (n !== this.connect) return
+          this.lookElsewhere(now, now ? 0 : misses + 1)
+          this.publish()
+        })
+    }, ELSEWHERE_MS)
+  }
+
+  /**
+   * A run closed while cut off, its flash left to the Gateway. With the link still up no connect
+   * will read the uploader again, so it is looked at from here.
+   */
+  leftRunning(): void {
+    this.left = true
+    this.updating = undefined
+    this.board = undefined
+    if (this.deps.linkUp()) this.lookElsewhere(undefined, 1)
+    this.publish()
+  }
+
+  /**
+   * The USB side must not restart: the Gateway flashes something no run here follows, or a run
+   * here was left and this connect hasn't read yet whether its flash has ended.
+   */
+  flashing(): 'yes' | 'unread' | 'no' {
+    if (this.elsewhere) return 'yes'
+    return this.left && this.info === undefined && this.deps.linkUp() ? 'unread' : 'no'
+  }
+
+  private notElsewhere(): void {
+    if (this.elsewhere) clearTimeout(this.elsewhere)
+    this.elsewhere = undefined
   }
 
   /**
@@ -110,19 +182,49 @@ export class CockpitSide {
         ...(release && { release }),
         ...(this.usb && { usb: this.usb }),
         notResponding: this.deps.notResponding(),
-        uploader: () => !!this.info
+        uploader: () => !!this.info,
+        noUploader: () => this.info === null
       },
       this.uploader,
       this.deps,
       {
         running: (on) => {
           this.updating = on ? { ...(this.from() && { from: this.from() }), to } : undefined
-          if (on) this.settled()
+          if (on) this.quietOver()
           this.publish()
         },
         settling: () => this.settling()
       },
       this.deps.timing
+    )
+  }
+
+  /**
+   * A board's update for the dialog (#175), to the saved release: undefined unless its Firmware
+   * sheet row offers one.
+   */
+  boardFlow(nodeId: number, release: ReleaseTarget | undefined): BoardUpdate | undefined {
+    const boards = this.deps.boards
+    const board = boards?.board(nodeId)
+    if (!boards || !board || !release?.hasImage({ nodeId })) return undefined
+    const from = board.boot ? undefined : board.version
+    return new BoardUpdate(
+      {
+        nodeId,
+        board,
+        release,
+        uploader: () => !!this.info,
+        noUploader: () => this.info === null
+      },
+      this.uploader,
+      this.deps,
+      boards,
+      (on) => {
+        this.board = on ? { nodeId, ...(from && { from }), to: release.version } : undefined
+        if (on) this.quietOver()
+        this.publish()
+      },
+      this.deps.boardTiming
     )
   }
 
@@ -143,6 +245,12 @@ export class CockpitSide {
     this.publish()
   }
 
+  /** A run starts: it says itself why the cockpit side is silent. */
+  private quietOver(): void {
+    this.settled()
+    this.notElsewhere()
+  }
+
   private settled(): void {
     if (this.settleTimer) clearTimeout(this.settleTimer)
     this.settleTimer = undefined
@@ -150,7 +258,7 @@ export class CockpitSide {
 
   /** App quit. */
   dispose(): void {
-    this.settled()
+    this.quietOver()
   }
 
   state(): CockpitSideState {
@@ -159,7 +267,9 @@ export class CockpitSide {
       uploader: !!this.info,
       ...(bundled && { bundled }),
       ...(this.updating && { updating: this.updating }),
-      quiet: !!this.updating || !!this.settleTimer
+      ...(this.board && { board: this.board }),
+      ...(this.elsewhere && { flashing: true as const }),
+      quiet: !!this.updating || !!this.board || !!this.settleTimer || !!this.elsewhere
     }
   }
 

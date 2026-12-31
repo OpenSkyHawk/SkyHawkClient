@@ -1,13 +1,16 @@
 // The update dialog's words (#173, #187), pure: main decides the phase, each check, each step, the
 // failure and the result (`update:state`); this words them as the design draws them
 // (CockpitMap.dc.html upVals :1018-1220, phases :910, failures :975-993; the cockpit side's node-0
-// path, its notes and footers). Copy never names the transport.
+// path, its notes and footers; a board's, #175). Copy never names the transport.
 import { BOOT, UPL_PROTO } from '@shared/firmware'
 import { aboutSeconds } from '@shared/format'
+import { BOOT_CHIP, NO_BOOTLOADER } from '@shared/nodes'
 import type {
   UpdateCalibration,
   UpdateCheck,
   UpdateFailure,
+  UpdateLeft,
+  UpdateMajors,
   UpdateNote,
   UpdateRefusal,
   UpdateState,
@@ -19,13 +22,21 @@ export interface CheckView {
   text: string
   /**
    * The button that fixes it: *Stop relay*, *Check for updates*, *Update the USB side first* (the
-   * Gateway's USB side has no uploader, #187).
+   * Gateway's USB side has no uploader, #187); before a board (#175) *Update the Gateway* (its USB
+   * side) or *Update cockpit side*.
    */
-  fix?: 'stop-relay' | 'check-releases' | 'usb-first'
+  fix?: 'stop-relay' | 'check-releases' | 'usb-first' | 'gateway-first' | 'cockpit-first'
 }
 
-/** A check as drawn, or undefined for one the dialog lists only when it fails (the uploader). */
-function checkView(c: UpdateCheck): CheckView | undefined {
+const KIND = { pdu: 'PDU', panel: 'Panel group' } as const
+
+/**
+ * A check as drawn, or undefined for one the dialog lists only when it fails (the uploader, the
+ * cockpit side behind, a flash still running).
+ */
+function checkView(c: UpdateCheck, s: UpdateState): CheckView | undefined {
+  const node = s.target.kind === 'node'
+  const board = node ? (s.boardKind ? KIND[s.boardKind] : s.name) : 'Gateway · cockpit side'
   switch (c.kind) {
     case 'relay':
       return c.ok
@@ -64,6 +75,13 @@ function checkView(c: UpdateCheck): CheckView | undefined {
             fix: 'check-releases'
           }
     case 'uploader':
+      if (!c.ok && node) {
+        return {
+          ok: false,
+          text: 'The Gateway needs newer firmware to update boards — update the Gateway first.',
+          fix: 'gateway-first'
+        }
+      }
       return c.ok
         ? undefined
         : {
@@ -71,16 +89,36 @@ function checkView(c: UpdateCheck): CheckView | undefined {
             text: 'The Gateway’s USB side needs newer firmware to update its cockpit side — update the USB side first.',
             fix: 'usb-first'
           }
+    case 'cockpit-side':
+      if (c.ok) return undefined
+      if (c.first === 'manual')
+        return { ok: false, text: `Gateway · cockpit side: ${NO_BOOTLOADER}.` }
+      return c.first === 'usb'
+        ? {
+            ok: false,
+            text: 'Update the Gateway first — it’s behind the release.',
+            fix: 'gateway-first'
+          }
+        : {
+            ok: false,
+            text: 'Update the Gateway’s cockpit side first — it’s behind its USB side.',
+            fix: 'cockpit-first'
+          }
+    case 'flashing':
+      return {
+        ok: false,
+        text: 'The Gateway is still finishing another update — wait until it’s done.'
+      }
     case 'calibration':
       return c.ok
         ? { ok: true, text: 'No calibration session open' }
         : { ok: false, text: 'A calibration session is open — finish or cancel it first.' }
     case 'built-for':
       return c.ok
-        ? { ok: true, text: `Built for #${c.nodeId} · Gateway · cockpit side — matches this board` }
+        ? { ok: true, text: `Built for #${c.nodeId} · ${board} — matches this board` }
         : {
             ok: false,
-            text: `The saved image isn’t built for #${c.nodeId} · Gateway · cockpit side.`
+            text: `The saved image isn’t built for #${c.nodeId} · ${board}.`
           }
     case 'fits':
       // No number when it fits: the Gateway's limit isn't the board's flash, which it checks itself.
@@ -163,10 +201,16 @@ const REFUSED: Record<UpdateRefusal, { title: string; text: string }> = {
   'too-big': { title: 'Refused — too big', text: 'the image doesn’t fit this board’s flash.' }
 }
 
+const CHECK_VERSION = 'Check its version on the Firmware sheet.'
+
 /** What a failure through the uploader left: nothing written, or the board in its bootloader. */
-const AFTER: Record<'refused' | 'erased', string> = {
-  refused: `Nothing was written. The board goes back to its old firmware within ${SETTLE_S} s.`,
-  erased: 'Nothing else changed. The cockpit side waits in its bootloader; Retry finishes it.'
+function leftText(after: UpdateLeft, node: boolean): string {
+  if (after === 'unknown') return CHECK_VERSION
+  if (after === 'refused')
+    return `Nothing was written. The board goes back to its old firmware within ${SETTLE_S} s.`
+  return node
+    ? 'Nothing else changed. The board waits in its bootloader.'
+    : 'Nothing else changed. The cockpit side waits in its bootloader; Retry finishes it.'
 }
 
 const SYM = { waiting: '·', on: '›', done: '✓', bad: '✕' } as const
@@ -178,16 +222,18 @@ const CLS = { waiting: '', on: 'up__p--on', done: 'up__p--done', bad: 'up__p--ba
  */
 function failView(
   f: UpdateFailure,
-  to: string,
-  after: UpdateState['after']
+  { to, after, target }: UpdateState
 ): { title: string; text: string; foot: string } {
-  const left = after ? AFTER[after] : ''
+  const node = target.kind === 'node'
+  const left = after ? leftText(after, node) : ''
+  // An attempt that never reached the board: what an earlier one in this dialog left, if it wrote.
+  const nothing = after && after !== 'refused' ? left : 'Nothing was written.'
   switch (f.kind) {
     case 'image':
       return {
         title: 'Firmware not available',
         text: f.message.charAt(0).toLowerCase() + f.message.slice(1),
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-drive':
       return {
@@ -226,10 +272,18 @@ function failView(
         foot: 'It runs the version it reports.'
       }
     case 'no-response':
+      if (node) {
+        return {
+          title: 'No response',
+          // The instruction is written from the bench test (#175 step 8), as the design marks it.
+          text: '[wording follows the bench test] the board didn’t answer the update request.',
+          foot: left
+        }
+      }
       return {
         title: 'No response',
         text: 'click Retry, then press the reset button on the Gateway board while it tries again. If nothing happens within a few seconds, press it again. Check the cockpit is powered.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-bootloader':
       return {
@@ -249,13 +303,25 @@ function failView(
       return {
         title: 'No confirmation',
         text: 'it didn’t report its new version after the update.',
-        foot: 'Check its version on the Firmware sheet.'
+        foot: CHECK_VERSION
       }
     case 'not-responding':
       return {
         title: 'Not responding',
         text: 'the Gateway lost power while its cockpit side was updating, and the cockpit side doesn’t answer now. Retry the update.',
         foot: 'The cockpit side waits in its bootloader; Retry finishes it.'
+      }
+    case 'needs-firmware':
+      return {
+        title: 'Needs firmware',
+        text: `${f.lost ? 'the Gateway lost power during the update, so the result was lost. The' : 'the'} board waits in its bootloader — Retry finishes it.`,
+        foot: left
+      }
+    case 'wont-start':
+      return {
+        title: 'Won’t start',
+        text: `the new firmware restarted ${BOOT.attemptLimit} times without starting up properly, so its bootloader stopped starting it.`,
+        foot: left
       }
     case 'interrupted':
       return {
@@ -267,19 +333,21 @@ function failView(
       return {
         title: 'Calibration session open',
         text: 'the Gateway refuses an update while a calibration session is open. Finish or cancel it, then Retry.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'no-uploader':
       return {
         title: 'Gateway needs newer firmware',
-        text: 'the Gateway’s USB side needs newer firmware to update its cockpit side — update the USB side first.',
-        foot: 'Nothing was written.'
+        text: node
+          ? 'the Gateway needs newer firmware to update boards — update the Gateway first.'
+          : 'the Gateway’s USB side needs newer firmware to update its cockpit side — update the USB side first.',
+        foot: nothing
       }
     case 'no-answer':
       return {
         title: 'No answer',
         text: 'the Gateway didn’t answer. Check it’s connected, then Retry.',
-        foot: 'Nothing was written.'
+        foot: nothing
       }
     case 'unknown-result':
       return {
@@ -298,6 +366,76 @@ const CAL_NOTE: Record<UpdateCalibration, string> = {
     'Axis calibration was cleared and restoring this computer’s copy failed — calibrate it on the HID page (Device I/O › HID).'
 }
 
+type Titled = { title: string; text: string }
+
+/** Boards on another major than the Gateway after a board's update (#175). */
+function majorWarns(m: UpdateMajors, name: string): Titled[] {
+  const warns: Titled[] = []
+  const stays = m.stays ?? []
+  if (stays.length) {
+    const versions = [...new Set(stays.map((b) => b.version))].join(' / ')
+    warns.push({
+      title: 'Major version mismatch stays',
+      text: `${stays.map((b) => b.name).join(', ')} ${stays.length === 1 ? 'stays' : 'stay'} on ${versions} while the Gateway is on ${m.gateway}.x, and won’t work with the rest of the bus.`
+    })
+  }
+  if (m.change !== undefined) {
+    warns.push({
+      title: 'Major version change',
+      text: `${name} will be on ${m.change}.x while the Gateway is on ${m.gateway}.x. Boards on different major versions don’t work together on the bus.`
+    })
+  }
+  return warns
+}
+
+/** What to expect of the update, under the checks. */
+function notesView(s: UpdateState, about: string): Titled[] {
+  switch (s.target.kind) {
+    case 'cockpit':
+      return [
+        {
+          title: 'The whole cockpit pauses',
+          text: `every board’s input goes through the Gateway’s cockpit side. ${about.charAt(0).toUpperCase()}${about.slice(1)}; the boards’ warning LEDs light briefly.`
+        }
+      ]
+    case 'node':
+      return [
+        ...(s.boardKind === 'pdu'
+          ? [
+              {
+                title: 'PDU calibration',
+                text: 'stays on the board — a firmware update doesn’t touch it.'
+              }
+            ]
+          : []),
+        { title: 'Panels pause', text: `the board restarts once — its panels stop for ${about}.` }
+      ]
+    case 'usb':
+      return [
+        {
+          title: 'Gateway',
+          text: s.inDrive
+            ? 'it restarts by itself once the copy lands, and reconnects. Keep it plugged in. If the update clears its axis calibration, this computer’s copy is restored automatically.'
+            : 'it restarts to update and reconnects by itself. Keep it plugged in. If the update clears its axis calibration, this computer’s copy is restored automatically.'
+        }
+      ]
+  }
+}
+
+const FROM_STATE: Record<NonNullable<UpdateState['fromState']>, { text: string; chip: string }> = {
+  'not-responding': { text: 'not responding', chip: 'NOT RESPONDING' },
+  'needs-firmware': { text: 'needs firmware', chip: BOOT_CHIP['needs-firmware'] },
+  'wont-start': { text: 'won’t start', chip: BOOT_CHIP['wont-start'] }
+}
+
+/** The board's chip on the confirm step: its Firmware sheet row's. */
+function boardChip(s: UpdateState): { chip: string; chipCls: string } {
+  if (s.inDrive) return { chip: 'IN UPDATE DRIVE', chipCls: 'vchip--warn' }
+  if (s.fromState) return { chip: FROM_STATE[s.fromState].chip, chipCls: 'vchip--err' }
+  if (s.mismatch) return { chip: 'MAJOR MISMATCH', chipCls: 'vchip--warn' }
+  return { chip: 'UPDATE AVAILABLE', chipCls: 'vchip--upd' }
+}
+
 /** The dialog in words. */
 export interface UpdateView {
   /** Header dot: blue while it waits or runs, green when done, red on a failure. */
@@ -305,12 +443,15 @@ export interface UpdateView {
   title: string
   sub: string
   canClose: boolean
-  /** Confirm: the board, its checks, the halves warning, the Gateway note. */
+  /**
+   * Confirm: the board, its checks, the warnings that ask for *I understand* (halves or boards on
+   * different majors), and what to expect.
+   */
   board: { name: string; sub: string; chip: string; chipCls: string }
   checks: CheckView[]
-  halves?: string
-  note: { title: string; text: string }
-  /** The confirm button: *Retry the update* when the board doesn't respond (#187). */
+  warns: Titled[]
+  notes: Titled[]
+  /** The confirm button: *Retry the update* after one that didn't finish (`fromState`). */
   startLabel: string
   /** Run: the line above the steps (#187), each step, and the bar. */
   runNote?: { cls: string; title: string; text: string }
@@ -326,15 +467,14 @@ export interface UpdateView {
 }
 
 export function updateView(s: UpdateState): UpdateView {
-  const cockpit = s.target.kind === 'cockpit'
   const from = s.inDrive
     ? 'in its update drive'
-    : s.fromState === 'not-responding'
-      ? 'not responding'
+    : s.fromState
+      ? FROM_STATE[s.fromState].text
       : (s.from ?? 'version not reported')
   const source = s.bundle ? 'carried by the USB side' : `firmware ${s.to}`
   const sub = `${from} → ${s.to} · ${source}`
-  const failed = s.phase === 'fail' && s.failure ? failView(s.failure, s.to, s.after) : undefined
+  const failed = s.phase === 'fail' && s.failure ? failView(s.failure, s) : undefined
   const done = s.phase === 'done' ? s.done : undefined
   const about = aboutSeconds(s.estimateSec)
   return {
@@ -352,28 +492,22 @@ export function updateView(s: UpdateState): UpdateView {
     board: {
       name: s.name,
       sub: `${from} → ${s.to}`,
-      ...(s.inDrive
-        ? { chip: 'IN UPDATE DRIVE', chipCls: 'vchip--warn' }
-        : s.fromState === 'not-responding'
-          ? { chip: 'NOT RESPONDING', chipCls: 'vchip--err' }
-          : { chip: 'UPDATE AVAILABLE', chipCls: 'vchip--upd' })
+      ...boardChip(s)
     },
-    checks: s.checks.map(checkView).filter((c): c is CheckView => !!c),
-    ...(s.halves && {
-      halves: `its USB side would be on ${s.halves.usb}.x and its cockpit side on ${s.halves.cockpit}.x. Update both halves together.`
-    }),
-    note: cockpit
-      ? {
-          title: 'The whole cockpit pauses',
-          text: `every board’s input goes through the Gateway’s cockpit side. ${about.charAt(0).toUpperCase()}${about.slice(1)}; the boards’ warning LEDs light briefly.`
-        }
-      : {
-          title: 'Gateway',
-          text: s.inDrive
-            ? 'it restarts by itself once the copy lands, and reconnects. Keep it plugged in. If the update clears its axis calibration, this computer’s copy is restored automatically.'
-            : 'it restarts to update and reconnects by itself. Keep it plugged in. If the update clears its axis calibration, this computer’s copy is restored automatically.'
-        },
-    startLabel: s.fromState === 'not-responding' ? 'Retry the update' : `Update to ${s.to}`,
+    checks: s.checks.map((c) => checkView(c, s)).filter((c): c is CheckView => !!c),
+    warns: [
+      ...(s.halves
+        ? [
+            {
+              title: 'Gateway halves differ',
+              text: `its USB side would be on ${s.halves.usb}.x and its cockpit side on ${s.halves.cockpit}.x. Update both halves together.`
+            }
+          ]
+        : []),
+      ...(s.majors ? majorWarns(s.majors, s.name) : [])
+    ],
+    notes: notesView(s, about),
+    startLabel: s.fromState ? 'Retry the update' : `Update to ${s.to}`,
     ...(s.phase === 'run' && s.note && { runNote: noteView(s.note) }),
     steps: s.steps.map((st) => ({
       label: stepLabel(st.key, st.pct),
@@ -398,7 +532,7 @@ export function updateView(s: UpdateState): UpdateView {
         : s.phase === 'run'
           ? s.note?.kind === 'cut-off'
             ? 'The client can’t reach the Gateway — it finishes this board by itself. You can close this; the Firmware sheet shows what it runs once it’s back.'
-            : cockpit
+            : s.target.kind !== 'usb'
               ? 'Don’t unplug the Gateway. Closing the client is fine — the Gateway finishes on its own.'
               : 'Keep the Gateway plugged in — it restarts and reconnects by itself.'
           : failed

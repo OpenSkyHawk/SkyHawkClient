@@ -136,8 +136,12 @@ describe('a board its bootloader holds, in words (#175)', () => {
       chip: 'WON’T START',
       sub: 'its firmware kept restarting'
     })
-    // No button until the board's update lands.
-    expect(firmwareRowView(needs, '0.3.0').update).toBeUndefined()
+    // Its Retry as main offers it (#175); from no version once its bootloader runs.
+    expect(firmwareRowView({ ...needs, action: 'retry' }, '0.3.0').button).toBe('Retry')
+    expect(firmwareRowView(needs, '0.3.0').button).toBeUndefined()
+    const run = board({ status: 'updating', version: '0.2.9', to: '0.3.0' })
+    expect(firmwareRowView(run, '0.3.0')).toMatchObject({ chip: 'UPDATING', sub: '0.2.9 → 0.3.0' })
+    expect(firmwareRowView({ ...run, version: undefined }, '0.3.0').sub).toBe('→ 0.3.0')
     const sheet: FirmwareSheet = { target: '0.3.0', rows: [needs], attention: 1, allCurrent: false }
     expect(firmwareButton(sheet).dot).toBe('off')
     expect(firmwareButton({ ...sheet, target: undefined }).dot).toBe('off')
@@ -172,6 +176,19 @@ describe('a board its bootloader holds, in words (#175)', () => {
       chipCls: 'vchip--err',
       noBootloader: false
     })
+  })
+
+  it('its button: Update to the release, or Retry the update; none without an action', () => {
+    const at = (row: FirmwareRow) => boardFirmwareView({ installed: '0.2.9', row }, '0.3.0').button
+    expect(at(board({ status: 'update', action: 'update' }))).toEqual({
+      label: 'Update to 0.3.0',
+      action: 'update'
+    })
+    expect(at(board({ status: 'wont-start', image: true, action: 'retry' }))).toEqual({
+      label: 'Retry the update',
+      action: 'retry'
+    })
+    expect(at(board({ status: 'ok' }))).toBeUndefined()
   })
 
   it('no bootloader gets its box; not reported keeps its hint and no chip', () => {

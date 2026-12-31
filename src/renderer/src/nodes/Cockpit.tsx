@@ -19,7 +19,7 @@ import { STAGE_W, planLayout, type PlanGroup, type PlanLayout } from './plan-lay
 import { headroom, type Headroom } from './band-view'
 import { Dot } from './Dot'
 import { AdoptDialog } from './AdoptDialog'
-import { NodePanel, PduPanel } from './SidePanels'
+import { NodePanel, PduPanel, type BoardUpdateProps } from './SidePanels'
 import { FirmwareSheet } from './FirmwareSheet'
 import { firmwareButton } from './firmware-view'
 
@@ -38,7 +38,7 @@ export function Cockpit({
   releaseCard?: ReactNode
   /**
    * A Firmware sheet row's *Update* or *Retry*, by row key and what it opens (the app opens the
-   * update dialog, #173, #187).
+   * update dialog, #173, #187). A board's panel offers its row's too (#175).
    */
   onUpdate?: (row: string, action: 'update' | 'retry' | 'usb-first') => void
 }) {
@@ -114,6 +114,11 @@ export function Cockpit({
   }, [open, openView])
 
   const fwButton = firmwareButton(snap.firmware)
+  /** A board's *Update to x* / *Retry the update* in its panel (#175): its sheet row's button. */
+  const boardUpdate = (nodeId: number): BoardUpdateProps => ({
+    release: snap.firmware.target,
+    onUpdate: (action) => onUpdate(String(nodeId), action)
+  })
 
   const filter = (q: string, issues: boolean) => {
     setQuery(q)
@@ -197,6 +202,7 @@ export function Cockpit({
             layout={layout}
             live={live}
             paused={snap.cockpitUpdating}
+            updating={snap.boardUpdating}
             psuW={live ? snap.band.band.watts : null}
             psuName={psuName}
             psuRating={limits.w}
@@ -257,6 +263,7 @@ export function Cockpit({
             panel={snap.panels[openView.entry.nodeId]!}
             views={views}
             live={live}
+            update={boardUpdate(openView.entry.nodeId)}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />
@@ -268,6 +275,7 @@ export function Cockpit({
             views={views}
             zones={snap.zones}
             live={live}
+            update={boardUpdate(openView.entry.nodeId)}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />
@@ -426,6 +434,8 @@ function Plan(props: {
   live: boolean
   /** The Gateway's cockpit side updates (#187): every tile keeps its colour and shows ↻. */
   paused: boolean
+  /** The board this client updates (#175): its tile, or a PDU's group header, alone shows ↻. */
+  updating?: number
   psuW: number | null
   /** The supply's model, or `PSU`. */
   psuName: string
@@ -504,6 +514,7 @@ function Plan(props: {
             key={g.key}
             g={g}
             paused={props.paused}
+            updating={props.updating}
             focused={g.pdu !== null && g.pdu.entry.nodeId === props.focusPdu}
             lit={props.lit}
             onOpen={props.onOpen}
@@ -529,6 +540,7 @@ function Plan(props: {
 function Group(props: {
   g: PlanGroup
   paused: boolean
+  updating?: number
   focused: boolean
   lit: (v: NodeView) => boolean
   onOpen: (nodeId: number) => void
@@ -554,7 +566,15 @@ function Group(props: {
   const head = (
     <>
       <span className="gh__l">
-        {p ? <Dot state={p.health.state} /> : <span className="node__dot" aria-hidden="true" />}
+        {p && p.entry.nodeId === props.updating ? (
+          <span className="node__dot new sym" role="img" aria-label="updating">
+            ↻
+          </span>
+        ) : p ? (
+          <Dot state={p.health.state} />
+        ) : (
+          <span className="node__dot" aria-hidden="true" />
+        )}
         <span className="gh__n">{p ? p.entry.name : 'No power zone'}</span>
         {p && `#${p.entry.nodeId}`}
         {alert && (
@@ -586,6 +606,7 @@ function Group(props: {
       )}
       {g.tiles.map((t) => {
         const { state, flag } = t.view.health
+        const updating = t.view.entry.nodeId === props.updating
         const tcls =
           state === 'off'
             ? ' tile2--off'
@@ -596,22 +617,27 @@ function Group(props: {
                 : ''
         const tip = props.paused
           ? ' — paused while the Gateway’s cockpit side updates'
-          : flag
-            ? ` — ${flag}`
-            : state === 'unknown'
-              ? ' — no status yet'
-              : ''
+          : updating
+            ? ' — updating'
+            : flag
+              ? ` — ${flag}`
+              : state === 'unknown'
+                ? ' — no status yet'
+                : ''
         return (
           <button
             key={t.view.entry.nodeId}
-            className={`tile2${tcls}${props.lit(t.view) ? '' : ' tile2--dim'}${focused ? ' tile2--focus' : ''}`}
+            className={`tile2${tcls}${updating ? ' tile2--upd' : ''}${props.lit(t.view) ? '' : ' tile2--dim'}${focused ? ' tile2--focus' : ''}`}
             style={{ left: t.x, top: t.y, width: t.w }}
             title={`#${t.view.entry.nodeId} ${t.view.entry.name}${tip}`}
             onClick={() => props.onOpen(t.view.entry.nodeId)}
           >
             <span className="tile2__t">{t.short}</span>
-            <span className="tile2__s" aria-label={props.paused ? 'paused' : flag}>
-              {props.paused ? '↻' : STATE_SYMBOL[state]}
+            <span
+              className="tile2__s"
+              aria-label={props.paused ? 'paused' : updating ? 'updating' : flag}
+            >
+              {props.paused || updating ? '↻' : STATE_SYMBOL[state]}
             </span>
           </button>
         )

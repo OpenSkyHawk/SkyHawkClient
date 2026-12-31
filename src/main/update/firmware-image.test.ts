@@ -47,6 +47,19 @@ function image(
   return b
 }
 
+it('the 0.3.0 release’s PDU #3 image names its board, and checks out only for it (#175)', () => {
+  const pdu = new Uint8Array(readFileSync(join(__dirname, 'fixtures', 'pdu-left-0.3.0.bin')))
+  const id = parseIdentity(pdu)
+  expect(id).toMatchObject({
+    ok: true,
+    id: { nodeId: 3, nodeKind: NODE_KINDS.PDU, version: '0.3.0', imageLength: pdu.length }
+  })
+  const want = { nodeId: 3, nodeKind: NODE_KINDS.PDU, version: '0.3.0' }
+  expect(checkImageFor(pdu, want).ok).toBe(true)
+  expect(checkImageFor(pdu, { ...want, nodeId: 4 }).ok).toBe(false)
+  expect(checkImageFor(pdu, { ...want, nodeKind: NODE_KINDS.PANEL_GROUP }).ok).toBe(false)
+})
+
 describe('identity.parse', () => {
   it('reads the 0.3.0 release image: node 0, a bridge, 0.3.0, 34,452 bytes', () => {
     expect(BRIDGE_030.length).toBe(34_452)

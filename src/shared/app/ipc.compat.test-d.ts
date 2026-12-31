@@ -154,6 +154,12 @@
 // `action` and `GatewayFirmware` `noBootloader` (type changes only). No other channel, intent or
 // method changed.
 //
+// #175 PR 2 (a board's update from a release): type changes only — no channel, intent or method was
+// added, removed or renamed. `UpdateTargetRef` gained `node`; `UpdateState` gained `majors`,
+// `boardKind`, `mismatch` and the `needs-firmware` / `wont-start` retries (`fromState`);
+// `UpdateCheck` gained `cockpit-side` and `flashing`, `after` gained `unknown`; `UpdateFailure` gained `needs-firmware` and `wont-start`. Board rows of
+// `FirmwareSheet` now carry `action`, and `CockpitSnapshot` gained the optional `boardUpdating`.
+//
 // Type-only: never imported, never run, not matched by vitest (`*.test.ts`) or the build.
 import type { Mutate, StoreApi } from 'zustand/vanilla'
 import type {} from 'zustand/middleware' // registers the subscribeWithSelector store mutator

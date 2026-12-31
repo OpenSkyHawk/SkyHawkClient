@@ -7,6 +7,7 @@ import {
   type BoardPanel,
   type FaultBox,
   type FedBoard,
+  type FirmwareRow,
   type NodeMappingResult,
   type NodeModelEntry,
   type NodeRegistryInfo,
@@ -44,8 +45,15 @@ function Rows({ rows }: { rows: { k: string; v: string }[] }) {
 /** The docs' bootloader page: what a board without one needs (#175). */
 const BOOTLOADER_DOCS = 'https://openskyhawk.github.io/OpenSkyhawk/firmware/bootloader/'
 
-function Firmware({ fw }: { fw: BoardPanel['firmware'] }) {
-  const v = boardFirmwareView(fw)
+/** A board's update from its panel (#175): the release it goes to, and what opens the dialog. */
+export interface BoardUpdateProps {
+  /** The release the Firmware sheet compares with; absent with none saved. */
+  release?: string
+  onUpdate: (action: NonNullable<FirmwareRow['action']>) => void
+}
+
+function Firmware({ fw, release, onUpdate }: { fw: BoardPanel['firmware'] } & BoardUpdateProps) {
+  const v = boardFirmwareView(fw, release)
   return (
     <div className="sh__sec">
       <div className="section-h">Firmware</div>
@@ -64,6 +72,15 @@ function Firmware({ fw }: { fw: BoardPanel['firmware'] }) {
             About the bootloader ↗
           </a>
         </div>
+      )}
+      {v.button && (
+        <button
+          className="browse fw__main"
+          style={{ marginTop: 12 }}
+          onClick={() => onUpdate(v.button!.action)}
+        >
+          {v.button.label}
+        </button>
       )}
       {v.note && <div className="hint sh__hint">{v.note}</div>}
     </div>
@@ -313,6 +330,7 @@ export function NodePanel(props: {
   views: NodeView[]
   zones: ZoneChoices
   live: boolean
+  update: BoardUpdateProps
   /** Open another board (Powered by), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
@@ -390,7 +408,7 @@ export function NodePanel(props: {
               <div className="hint">No power zone. Pick one in the Settings tab.</div>
             )}
           </div>
-          <Firmware fw={panel.firmware} />
+          <Firmware fw={panel.firmware} {...props.update} />
         </>
       ) : (
         <>
@@ -451,6 +469,7 @@ export function PduPanel(props: {
   panel: BoardPanel
   views: NodeView[]
   live: boolean
+  update: BoardUpdateProps
   /** Open another board (Feeds), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
@@ -537,7 +556,7 @@ export function PduPanel(props: {
               Limits and fuses are fixed in the PDU firmware. Calibrate at the bench over serial.
             </div>
           </div>
-          <Firmware fw={panel.firmware} />
+          <Firmware fw={panel.firmware} {...props.update} />
         </>
       )}
 
