@@ -1,5 +1,5 @@
 // T44 — a board's update from a release (#175): *Update* / *Retry* on its Firmware sheet row and in
-// its Cockpit panel open the dialog for its NODE_ID; its tile alone is marked while it updates; the
+// its Cockpit panel open the dialog for its NODE_ID; its tile, or a PDU's header, alone is marked while it updates; the
 // dialog's warnings wait for *I understand* and its blocking checks open the Gateway's updates.
 import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/react'
@@ -106,6 +106,28 @@ describe('T44 a board’s update (#175)', () => {
     await user.click(screen.getByRole('button', { name: /^Firmware/ }))
     const sheet = screen.getByRole('dialog', { name: 'Firmware' })
     expect(within(sheet).queryByRole('button', { name: /^(Update|Retry)$/ })).toBeNull()
+  })
+
+  it('while a PDU updates a blue ↻ replaces its header’s dot; its own dot returns after', async () => {
+    const release = savedRelease('1.0.1')
+    const { container, sky } = await cockpit({
+      firmware: { release, boardUpdating: { nodeId: 3, from: '1.0.0', to: '1.0.1' } }
+    })
+    const head = (name: string) =>
+      [...container.querySelectorAll<HTMLElement>('.gh')].find((h) =>
+        h.textContent!.includes(name)
+      )!
+    const mark = within(head('PDU_Left')).getByRole('img', { name: 'updating' })
+    expect(mark).toHaveTextContent('↻')
+    expect(mark).toHaveClass('node__dot', 'new', 'sym')
+    expect(head('PDU_Left').querySelectorAll('.node__dot')).toHaveLength(1)
+    expect(within(head('PDU_Right')).queryByRole('img', { name: 'updating' })).toBeNull()
+    expect(container.querySelector('.tile2--upd')).toBeNull()
+
+    sky.emitScenario({ firmware: { boardUpdating: undefined } })
+    await settle()
+    expect(within(head('PDU_Left')).queryByRole('img', { name: 'updating' })).toBeNull()
+    expect(head('PDU_Left').querySelectorAll('.node__dot')).toHaveLength(1)
   })
 
   it('the majors warning waits for I understand', async () => {

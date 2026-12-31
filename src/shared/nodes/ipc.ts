@@ -1025,7 +1025,7 @@ export interface CockpitSnapshot {
    * ↻ and the plan its hint.
    */
   cockpitUpdating: boolean
-  /** The board this client updates now, by NODE_ID (#175): its tile shows ↻; the others don't change. */
+  /** The board this client updates now, by NODE_ID (#175): its tile or PDU header shows ↻, no other. */
   boardUpdating?: number
 }
 

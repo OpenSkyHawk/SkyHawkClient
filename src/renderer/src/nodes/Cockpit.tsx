@@ -434,7 +434,7 @@ function Plan(props: {
   live: boolean
   /** The Gateway's cockpit side updates (#187): every tile keeps its colour and shows ↻. */
   paused: boolean
-  /** The board this client updates (#175): its tile alone shows ↻, whatever its state. */
+  /** The board this client updates (#175): its tile, or a PDU's group header, alone shows ↻. */
   updating?: number
   psuW: number | null
   /** The supply's model, or `PSU`. */
@@ -566,7 +566,15 @@ function Group(props: {
   const head = (
     <>
       <span className="gh__l">
-        {p ? <Dot state={p.health.state} /> : <span className="node__dot" aria-hidden="true" />}
+        {p && p.entry.nodeId === props.updating ? (
+          <span className="node__dot new sym" role="img" aria-label="updating">
+            ↻
+          </span>
+        ) : p ? (
+          <Dot state={p.health.state} />
+        ) : (
+          <span className="node__dot" aria-hidden="true" />
+        )}
         <span className="gh__n">{p ? p.entry.name : 'No power zone'}</span>
         {p && `#${p.entry.nodeId}`}
         {alert && (
