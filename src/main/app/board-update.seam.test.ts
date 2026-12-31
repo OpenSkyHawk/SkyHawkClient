@@ -1271,39 +1271,44 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
     expect(listed(app)).toEqual(['0.3.0']) // still 0.4.0 that crashed
   })
 
-  it('joined flash: a run closed while it waited for another version’s keeps that version', async () => {
-    const { app, gw } = await launch(LEVEL)
-    const updating = async () => {
-      gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
-      await gw.run(500)
-    }
-    await pick(app, gw, '0.3.0')
-    gw.uploader.stepMs = 8_000
-    const first = await start(app, gw)
-    const cut = async (done: Promise<unknown>) => {
-      gw.unplug()
-      await gw.run(6_000, 100)
-      app.invoke(CTRL.updateClose)
-      await gw.run(100)
+  it.each(['OK', 'WRITE_FAILED'] as const)(
+    'joined flash: a run closed while it waited for another version’s keeps that version (%s)',
+    async (result) => {
+      const { app, gw } = await launch(LEVEL)
+      const updating = async () => {
+        gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+        await gw.run(500)
+      }
+      await pick(app, gw, '0.3.0')
+      gw.uploader.stepMs = 8_000
+      gw.uploader.next = { result }
+      const first = await start(app, gw)
+      const cut = async (done: Promise<unknown>) => {
+        gw.unplug()
+        await gw.run(6_000, 100)
+        app.invoke(CTRL.updateClose)
+        await gw.run(100)
+        await done
+        gw.plug()
+        await gw.run(4_000, 50)
+        expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+        await updating()
+      }
+      await cut(first.done)
+      await open(app, gw)
+      const waiting = app.invoke(CTRL.updateStart)
+      await gw.run(1_000)
+      await cut(waiting as Promise<unknown>)
+      await open(app, gw)
+      gw.uploader.next = {}
+      const done = app.invoke(CTRL.updateStart)
+      await until(gw, () => expect(update(app)?.phase).not.toBe('run'), 100)
       await done
-      gw.plug()
-      await gw.run(4_000, 50)
-      expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
-      await updating()
+      expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.4.0' } })
+      await gw.run(500)
+      expect(fwRow(app, '3').version).toBe('0.4.0')
     }
-    await cut(first.done)
-    await open(app, gw)
-    const waiting = app.invoke(CTRL.updateStart)
-    await gw.run(1_000)
-    await cut(waiting as Promise<unknown>)
-    await open(app, gw)
-    const done = app.invoke(CTRL.updateStart)
-    await until(gw, () => expect(update(app)?.phase).not.toBe('run'), 100)
-    await done
-    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.4.0' } })
-    await gw.run(500)
-    expect(fwRow(app, '3').version).toBe('0.4.0')
-  })
+  )
 
   it.each(['0.3.0', '0.4.0'])(
     'won’t start: the app it holds coming back isn’t this update (%s)',
