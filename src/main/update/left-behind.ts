@@ -21,8 +21,8 @@ export interface LeftBehind {
 export interface LeftMemory {
   /** As it stands now: a roster may drop it while the dialog is open. */
   readonly known: LeftBehind | undefined
-  /** An attempt to install `to` that may have written ended. */
-  ended(r: RunResult, left: UpdateLeft, to: string): void
+  /** An attempt to install `to` that may have written ended; `written`: it is known to have. */
+  ended(r: RunResult, left: UpdateLeft, to: string, written: boolean): void
 }
 
 export class LeftBehinds {
@@ -30,7 +30,7 @@ export class LeftBehinds {
   /**
    * The version each target won't start, where this client's own last install there ended so (#177),
    * and when. Its row stays in that state and can't name the version, so fresh rows don't drop it:
-   * only an app running there again, or another install, does.
+   * only an app running there again, or another install known to have written, does.
    */
   private readonly crashes = new Map<number, { t: number; version: string }>()
 
@@ -68,20 +68,27 @@ export class LeftBehinds {
       get known() {
         return known()
       },
-      ended: (r, left, to) => this.ended(target, r, left, to)
+      ended: (r, left, to, written) => this.ended(target, r, left, to, written)
     }
   }
 
   /** An attempt that may have written ended. One that wrote nothing changes nothing known. */
-  private ended(target: number, r: RunResult, left: UpdateLeft, to: string): void {
+  private ended(
+    target: number,
+    r: RunResult,
+    left: UpdateLeft,
+    to: string,
+    written: boolean
+  ): void {
     const runs = r.ok
       ? r.reports
       : r.failure.kind === 'wrong-version'
         ? r.failure.reported
         : undefined
     const wontStart = !r.ok && r.failure.kind === 'wont-start'
-    this.crashes.delete(target)
-    if (wontStart) this.crashes.set(target, { t: this.now(), version: to })
+    // Not known to have written: what won't start there may still be what did before.
+    if (written) this.crashes.delete(target)
+    if (written && wontStart) this.crashes.set(target, { t: this.now(), version: to })
     this.targets.set(target, {
       t: this.now(),
       left,

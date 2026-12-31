@@ -170,12 +170,16 @@ export class CockpitSide {
 
   /**
    * A run closed while cut off, its flash left to the Gateway. With the link still up no connect
-   * will read the uploader again, so it is looked at from here.
+   * will read the uploader again, so it is looked at from here. `own`: the run had sent its own
+   * flash. One that only waited for an earlier flash leaves that one running: what it installs
+   * stays as it was known.
    */
-  leftRunning(): void {
-    this.left = this.board
-      ? { target: this.board.nodeId, to: this.board.to }
-      : this.updating && { target: UPL_TARGET.bridge, to: this.updating.to }
+  leftRunning(own: boolean): void {
+    if (own) {
+      this.left = this.board
+        ? { target: this.board.nodeId, to: this.board.to }
+        : this.updating && { target: UPL_TARGET.bridge, to: this.updating.to }
+    }
     this.updating = undefined
     this.board = undefined
     if (this.deps.linkUp()) this.lookElsewhere(undefined, 1)

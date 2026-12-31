@@ -135,6 +135,26 @@ describe('T46 Install version… on a board (#177)', () => {
     expect(list(sheet)).toBeEnabled()
   })
 
+  it.each([
+    ['a PDU', 3, /PDU_Left/, /PDU_Left/],
+    ['a panel group', 11, /^#11 Left_Fuel/, /Left_Fuel/]
+  ] as const)(
+    'Install another version… keeps unsaved edits: %s',
+    async (_n, nodeId, title, name) => {
+      const { user, sheet } = await settingsTab(title, name)
+      const field = sheet.getByRole('textbox', { name: 'Display name' })
+      await user.clear(field)
+      await user.type(field, 'Unsaved')
+      await user.click(sheet.getByRole('tab', { name: 'Status' }))
+      skyhawk().emitScenario({ update: { ...FAILED, target: { kind: 'node', nodeId } } })
+      await settle()
+      await user.click(screen.getByRole('button', { name: 'Install another version…' }))
+      const after = within(screen.getByRole('dialog', { name }))
+      expect(after.getByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true')
+      expect(after.getByRole('textbox', { name: 'Display name' })).toHaveValue('Unsaved')
+    }
+  )
+
   it('Install another version… from another tab goes to the Cockpit', async () => {
     const { user } = await renderScenario(<App />, { ...BENCH, update: FAILED })
     await user.click(screen.getByRole('button', { name: 'Install another version…' }))

@@ -122,6 +122,8 @@ export class UploaderRun {
   left: UpdateLeft = 'refused'
   /** An attempt in this dialog may have written: a Retry can't say "nothing was written". */
   private wrote = false
+  /** The run sent its own UPL_FLASH: what it leaves running is that, not a flash it waited for. */
+  private sent = false
   /** Close left the run to the Gateway: nobody will know how it ends. */
   private detached = false
 
@@ -140,10 +142,14 @@ export class UploaderRun {
     this.wrote = known.left !== 'refused'
   }
 
-  /** A run ended: its result with what it leaves on the board, which the next dialog starts from. */
-  leaves(r: RunResult): RunResult {
+  /**
+   * A run ended: its result with what it leaves on the board, which the next dialog starts from.
+   * `written`: this run's image is known to have gone in, not only that it may have.
+   */
+  leaves(r: RunResult, written = false): RunResult {
     const result = this.withLeft(r)
-    if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left, this.to)
+    if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left, this.to, written)
+    this.sent = false
     return result
   }
 
@@ -189,13 +195,17 @@ export class UploaderRun {
     return !!this.leave
   }
 
-  /** Close while cut off: stop waiting; the Gateway finishes on its own, whatever it leaves. */
-  detach(): void {
-    if (!this.leave) return
+  /**
+   * Close while cut off: stop waiting; the Gateway finishes on its own, whatever it leaves. True
+   * when that is this run's own flash.
+   */
+  detach(): boolean {
+    if (!this.leave) return false
     this.left = 'unknown'
     this.wrote = true
     this.detached = true
     this.leave()
+    return this.sent
   }
 
   /**
@@ -205,6 +215,7 @@ export class UploaderRun {
    * @throws UplRefused: nothing started.
    */
   async flash(target: number, newNodeId: number, watch: FlashWatch): Promise<FlashEnd> {
+    this.sent = true
     try {
       const end = await this.uploader.flash(target, newNodeId, watch.status)
       watch.started = true
@@ -324,7 +335,11 @@ export class UploaderRun {
     const after = watch.mayBeErased ? ('erased' as const) : ('refused' as const)
     switch (o.result) {
       case 'OK':
-        return { ok: true, reports: o.fw ?? board.to }
+        // Another version's OK is another flash's result, never this run's.
+        if (o.fw === board.to) return { ok: true, reports: o.fw }
+        return o.fw
+          ? failed({ kind: 'wrong-version', reported: o.fw }, at)
+          : failed({ kind: 'no-confirmation' }, at)
       case 'NO_RESPONSE':
         return failed({ kind: 'no-response' }, at, 'refused')
       case 'NO_BOOTLOADER':

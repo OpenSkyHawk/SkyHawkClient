@@ -106,5 +106,12 @@ describe('uploader run: results', () => {
       after: 'erased'
     })
     expect(run.outcome(result('OK', '0.3.0'), watch, board)).toEqual({ ok: true, reports: '0.3.0' })
+    // An OK for another version, or for none, is never this run's.
+    expect(run.outcome(result('OK', '0.2.9'), watch, board)).toMatchObject({
+      failure: { kind: 'wrong-version', reported: '0.2.9' }
+    })
+    expect(run.outcome(result('OK'), watch, board)).toMatchObject({
+      failure: { kind: 'no-confirmation' }
+    })
   })
 })

@@ -1093,11 +1093,11 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
   })
 
   it.each([
-    ['needs firmware', BOOT_STATE.APP_INVALID, 'needs-firmware'],
-    ['won’t start', BOOT_STATE.APP_UNSTABLE, 'wont-start']
+    ['needs firmware', BOOT_STATE.APP_INVALID, 'needs-firmware', 'needs-firmware'],
+    ['won’t start', BOOT_STATE.APP_UNSTABLE, 'wont-start', 'no-confirmation']
   ] as const)(
     'decision D: a board that %s lists every version; a flash that never ran isn’t done',
-    async (_n, bootState, state) => {
+    async (_n, bootState, state, failure) => {
       const { app, gw } = await launch({ ...LEVEL, pdu: { version: '0.3.0', bootState } })
       expect(manual(app).versions).toMatchObject([
         { version: '0.4.0', latest: true },
@@ -1112,7 +1112,8 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
       await gw.run(16_000, 50)
       await done
       expect(fwRow(app, '3').version).toBe('0.3.0') // its row named it all along
-      expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: state } })
+      expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: failure } })
+      expect(listed(app)).toEqual(['0.4.0', '0.3.0'])
       expect(history(app).last!.result.kind).toBe('failed')
       await finish(app, gw, CTRL.updateRetry)
       expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
@@ -1245,6 +1246,84 @@ describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
     await gw.run(6_000, 100)
     expect(listed(app)).toEqual(['0.4.0', '0.3.0'])
   })
+
+  it('won’t start: a flash that never ran says nothing about the picked version', async () => {
+    const { app, gw, sim } = await launch({ ...LEVEL, pdu: { version: '0.3.0' } })
+    await open(app, gw)
+    gw.uploader.next = { result: 'TIMEOUT' }
+    gw.after.flash = () => void (sim.pdu.bootState = BOOT_STATE.APP_UNSTABLE)
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    expect(listed(app)).toEqual(['0.3.0'])
+    await pick(app, gw, '0.3.0')
+    gw.loseFlash()
+    const done = app.invoke(CTRL.updateStart)
+    await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+    gw.plug()
+    await gw.run(16_000, 50)
+    await done
+    // Whether 0.3.0 went in isn't known, so not that it won't start.
+    expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: 'no-confirmation' } })
+    expect(history(app).last!.result).toMatchObject({ failure: { kind: 'no-confirmation' } })
+    expect(fwRow(app, '3').status).toBe('wont-start')
+    expect(manual(app).blocked).toBeUndefined()
+    expect(listed(app)).toEqual(['0.3.0']) // still 0.4.0 that crashed
+  })
+
+  it('joined flash: a run closed while it waited for another version’s keeps that version', async () => {
+    const { app, gw } = await launch(LEVEL)
+    const updating = async () => {
+      gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+      await gw.run(500)
+    }
+    await pick(app, gw, '0.3.0')
+    gw.uploader.stepMs = 8_000
+    const first = await start(app, gw)
+    const cut = async (done: Promise<unknown>) => {
+      gw.unplug()
+      await gw.run(6_000, 100)
+      app.invoke(CTRL.updateClose)
+      await gw.run(100)
+      await done
+      gw.plug()
+      await gw.run(4_000, 50)
+      expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+      await updating()
+    }
+    await cut(first.done)
+    await open(app, gw)
+    const waiting = app.invoke(CTRL.updateStart)
+    await gw.run(1_000)
+    await cut(waiting as Promise<unknown>)
+    await open(app, gw)
+    const done = app.invoke(CTRL.updateStart)
+    await until(gw, () => expect(update(app)?.phase).not.toBe('run'), 100)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.4.0' } })
+    await gw.run(500)
+    expect(fwRow(app, '3').version).toBe('0.4.0')
+  })
+
+  it.each(['0.3.0', '0.4.0'])(
+    'won’t start: the app it holds coming back isn’t this update (%s)',
+    async (version) => {
+      const { app, gw, sim } = await launch({
+        ...LEVEL,
+        pdu: { version: '0.3.0', bootState: BOOT_STATE.APP_UNSTABLE }
+      })
+      await pick(app, gw, version)
+      gw.loseFlash()
+      const done = app.invoke(CTRL.updateStart)
+      await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+      gw.uploader.powerCycle()
+      sim.pdu = board(version)
+      gw.plug()
+      await gw.run(16_000, 50)
+      await done
+      expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: 'no-confirmation' } })
+    }
+  )
 
   it('a board’s row is asked for as its update ends, for the list', async () => {
     const { app, gw } = await launch({ ...LEVEL, pdu: { version: '0.3.0' } })

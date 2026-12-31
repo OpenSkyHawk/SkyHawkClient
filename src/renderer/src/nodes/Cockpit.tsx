@@ -19,7 +19,7 @@ import { STAGE_W, planLayout, type PlanGroup, type PlanLayout } from './plan-lay
 import { headroom, type Headroom } from './band-view'
 import { Dot } from './Dot'
 import { AdoptDialog } from './AdoptDialog'
-import { NodePanel, PduPanel, type BoardUpdateProps } from './SidePanels'
+import { NodePanel, PduPanel, type BoardUpdateProps, type PanelOpening } from './SidePanels'
 import { FirmwareSheet } from './FirmwareSheet'
 import { firmwareButton } from './firmware-view'
 
@@ -61,10 +61,10 @@ export function Cockpit({
   /** NODE_ID whose side panel is open: the node panel, or the PDU panel for a PDU. */
   const [open, setOpen] = useState<number | null>(null)
   /**
-   * The tab that panel starts on. Each request to open a board counts, so one for the Settings tab
-   * (#177) starts a panel already open over on it.
+   * The last request to open a board, with the tab it asked for (#177): a panel already open on
+   * that board goes to the tab and keeps its unsaved edits.
    */
-  const [panelAt, setPanelAt] = useState<{ tab?: 'settings'; n: number }>({ n: 0 })
+  const [opening, setOpening] = useState<PanelOpening>({})
   const [adopting, setAdopting] = useState(false)
   /** The Firmware sheet (#173). */
   const [firmwareOpen, setFirmwareOpen] = useState(false)
@@ -84,7 +84,7 @@ export function Cockpit({
     const to = useNodesStore.getState().cockpit.opens[nodeId]
     setFirmwareOpen(false)
     if (to === 'panel') {
-      setPanelAt(({ n }) => ({ tab, n: n + 1 }))
+      setOpening({ tab })
       return setOpen(nodeId)
     }
     if (to !== 'adopt') return
@@ -274,8 +274,8 @@ export function Cockpit({
       {openView &&
         (openView.entry.kind === 'pdu' ? (
           <PduPanel
-            key={`${openView.entry.nodeId}-${panelAt.n}`}
-            initialTab={panelAt.tab}
+            key={openView.entry.nodeId}
+            opening={opening}
             view={openView}
             panel={snap.panels[openView.entry.nodeId]!}
             views={views}
@@ -287,8 +287,8 @@ export function Cockpit({
           />
         ) : (
           <NodePanel
-            key={`${openView.entry.nodeId}-${panelAt.n}`}
-            initialTab={panelAt.tab}
+            key={openView.entry.nodeId}
+            opening={opening}
             view={openView}
             panel={snap.panels[openView.entry.nodeId]!}
             views={views}

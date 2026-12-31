@@ -135,8 +135,10 @@ export class BoardUpdate implements UpdateFlow {
   private readonly session: UploaderRun
   /** It ran another version than `to` before this dialog wrote anything. */
   private ranOther: boolean
-  /** It ran no app as this attempt began. */
+  /** It held no app as this attempt began (*needs firmware*). */
   private noApp = false
+  /** This attempt's image is known to have gone in: past the erase, or as its result says. */
+  private written = false
 
   constructor(
     private readonly open: BoardOpen,
@@ -154,8 +156,14 @@ export class BoardUpdate implements UpdateFlow {
     this.timing = { ...TIMING, ...timing }
     this.session = new UploaderRun(uploader, ports, this.timing, this.to, open.memory)
     if (open.board.boot) this.session.left = 'erased'
-    const before = open.memory.known?.runs ?? boards.row(open.nodeId)?.version
-    this.ranOther = before !== undefined && before !== this.to
+    const runs = open.memory.known?.runs
+    const row = boards.row(open.nodeId)
+    const before = runs ?? row?.version
+    // One that won't start holds an app, and its row can't say of which version.
+    const wontStart =
+      open.board.boot === 'wont-start' ||
+      (!runs && ((row?.bootState ?? 0) & ~NODE_BOOT_STATE.UPDATING) === BOOT_STATE.APP_UNSTABLE)
+    this.ranOther = !wontStart && before !== undefined && before !== this.to
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -224,8 +232,8 @@ export class BoardUpdate implements UpdateFlow {
     return this.session.detachable()
   }
 
-  detach(): void {
-    this.session.detach()
+  detach(): boolean {
+    return this.session.detach()
   }
 
   /** The dialog closed after a result or a failure: drop what is staged (`BUSY` while flashing). */
@@ -242,11 +250,11 @@ export class BoardUpdate implements UpdateFlow {
     if (state === BOOT_STATE.APP_INVALID || state === BOOT_STATE.APP_UNSTABLE) {
       this.session.left = 'erased'
     }
-    this.noApp = this.session.left === 'erased'
+    this.noApp = state === BOOT_STATE.APP_INVALID && !this.open.memory.known?.runs
+    this.written = false
     try {
-      return this.session.leaves(
-        await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
-      )
+      const r = await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
+      return this.session.leaves(r, this.written)
     } finally {
       this.running(false)
     }
@@ -297,15 +305,16 @@ export class BoardUpdate implements UpdateFlow {
       if (other) watch = new FlashWatch(this, { ...report, step() {}, pct() {} }, this.nodeId)
       const joined = await this.session.join(this.nodeId, watch, report)
       if (joined) {
-        if (running === this.to || 'left' in joined || this.isOk(joined)) {
+        const ok = 'outcome' in joined && joined.outcome.result === 'OK'
+        if ('left' in joined || this.isOk(joined) || (running === this.to && !ok)) {
           return this.conclude(joined, watch)
         }
         // Another version's, or one nothing here knows (started before the client was) that didn't
         // end on this one: its result isn't this run's.
         this.session.waitedOut(joined)
         this.ours = false
-        this.noApp = this.session.left === 'erased'
-        if ('outcome' in joined && joined.outcome.result === 'OK') this.ranOther = true
+        this.noApp = this.session.left === 'erased' && (this.noApp || watch.oldAppGone)
+        if (ok) this.ranOther = true
         report.note?.(undefined)
         watch = new FlashWatch(this, report, this.nodeId)
       }
@@ -358,6 +367,7 @@ export class BoardUpdate implements UpdateFlow {
 
   /** What the flash's end means for this board. */
   private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
+    this.written = watch.oldAppGone
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) {
@@ -367,8 +377,13 @@ export class BoardUpdate implements UpdateFlow {
     // This flash was never seen to start: the result kept may be an earlier one, this board's too.
     if (!watch.started) return this.judge('unseen', watch)
     if (r.outcome.target !== this.nodeId) return this.judge('lost', watch)
-    if (r.outcome.result === 'TIMEOUT') return this.judge('timeout', watch)
-    if (r.outcome.result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
+    // Each of these comes only once the board has taken the whole image.
+    const { result } = r.outcome
+    if (result === 'OK' || result === 'TIMEOUT' || result === 'VERSION_MISMATCH') {
+      this.written = true
+    }
+    if (result === 'TIMEOUT') return this.judge('timeout', watch)
+    if (result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
     return this.session.outcome(r.outcome, watch, this)
   }
 
@@ -377,14 +392,12 @@ export class BoardUpdate implements UpdateFlow {
    * doesn't say so where the row named it before too (a board that needs firmware, or won't start,
    * keeps the version it last reported; the same version can be installed over itself). What does:
    *   - it ran another version before this dialog;
-   *   - it ran no app as this attempt began, and one runs now;
-   *   - the write was seen to go through the erase;
-   *   - TIMEOUT or VERSION_MISMATCH: both come only once the board has taken the whole image.
+   *   - it held no app as this attempt began, and one runs now. Not so for one that won't start:
+   *     it holds one, which may be what runs now;
+   *   - this attempt's image went in (`written`).
    */
-  private installed(why: 'timeout' | 'mismatch' | 'lost' | 'unseen', watch: FlashWatch): boolean {
-    return (
-      this.ranOther || this.noApp || watch.oldAppGone || why === 'timeout' || why === 'mismatch'
-    )
+  private installed(): boolean {
+    return this.ranOther || this.noApp || this.written
   }
 
   /**
@@ -407,11 +420,16 @@ export class BoardUpdate implements UpdateFlow {
       const state = row.bootState & ~NODE_BOOT_STATE.UPDATING
       const app = state === NODE_BOOT_STATE.APP
       if (app && row.version === this.to) {
-        if (this.installed(why, watch)) return { ok: true, reports: this.to }
+        if (this.installed()) return { ok: true, reports: this.to }
         break
       }
       if (row.bootState & NODE_BOOT_STATE.UPDATING) continue
-      if (state === BOOT_STATE.APP_UNSTABLE) return failed({ kind: 'wont-start' }, at, 'erased')
+      if (state === BOOT_STATE.APP_UNSTABLE) {
+        // Something it holds won't start: this run's image only where that is known to have gone in.
+        if (this.noApp) this.written = true
+        if (this.written) return failed({ kind: 'wont-start' }, at, 'erased')
+        break
+      }
       if (state === BOOT_STATE.APP_INVALID) {
         const lost = why === 'lost' && { lost: true as const }
         return failed({ kind: 'needs-firmware', ...lost }, at, 'erased')

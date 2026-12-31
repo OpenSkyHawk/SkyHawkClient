@@ -133,6 +133,22 @@ function ManualInstallSection(props: {
   )
 }
 
+/** One request to open a board's panel: a new object each time, and the tab it asks for (#177). */
+export interface PanelOpening {
+  tab?: 'settings'
+}
+
+/** The panel's tab: Status first, and Settings whenever a request asks for it, the open panel kept. */
+function usePanelTab<T extends string>(opening: PanelOpening) {
+  const [tab, setTab] = useState<T | 'status' | 'settings'>(opening.tab ?? 'status')
+  const [seen, setSeen] = useState(opening)
+  if (seen !== opening) {
+    setSeen(opening)
+    if (opening.tab) setTab(opening.tab)
+  }
+  return [tab, setTab] as const
+}
+
 /** Runs one mapping invoke: closes the panel on success, keeps the error to show inline. */
 function useMappingCall(onDone: () => void) {
   const [busy, setBusy] = useState(false)
@@ -379,15 +395,15 @@ export function NodePanel(props: {
   update: BoardUpdateProps
   /** Its update history (#177), under the Settings tab's manual install. */
   history?: ReactNode
-  /** The tab it opens on; Status unless asked otherwise (#177). */
-  initialTab?: 'settings'
+  /** The request it opened on, or the last since: the tab to show (#177). */
+  opening: PanelOpening
   /** Open another board (Powered by), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
 }) {
   const { view: v, views, panel, zones } = props
   const e = v.entry
-  const [tab, setTab] = useState<'status' | 'settings'>(props.initialTab ?? 'status')
+  const [tab, setTab] = usePanelTab<'status' | 'settings'>(props.opening)
   // Its power zone as main resolved it (D7): an active one is a PDU on the plan, opened from here.
   const zone = panel.zone ?? { status: 'none' }
   const pdu =
@@ -529,15 +545,15 @@ export function PduPanel(props: {
   update: BoardUpdateProps
   /** Its update history (#177), under the Settings tab's manual install. */
   history?: ReactNode
-  /** The tab it opens on; Status unless asked otherwise (#177). */
-  initialTab?: 'settings'
+  /** The request it opened on, or the last since: the tab to show (#177). */
+  opening: PanelOpening
   /** Open another board (Feeds), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
 }) {
   const { view: v, views, panel } = props
   const e = v.entry
-  const [tab, setTab] = useState<'status' | 'feeds' | 'settings'>(props.initialTab ?? 'status')
+  const [tab, setTab] = usePanelTab<'status' | 'feeds' | 'settings'>(props.opening)
   const [name, setName] = useState(e.name)
   const [con, setCon] = useState(e.console ?? '')
   const call = useMappingCall(props.onClose)

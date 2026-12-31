@@ -374,9 +374,9 @@ export class UpdateHost {
     if (o.phase === 'run') {
       if (!o.flow.detachable?.()) return
       this.record({ kind: 'not-seen' })
-      o.flow.detach?.()
+      const own = o.flow.detach?.() ?? false
       this.open = undefined
-      this.cockpit?.leftRunning()
+      this.cockpit?.leftRunning(own)
       this.watchDrives()
       this.push()
       return
