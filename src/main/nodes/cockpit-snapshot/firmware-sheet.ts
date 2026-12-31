@@ -10,7 +10,9 @@
 // (#187) is compared with the version its USB side carries (the bundle), else the release; it reads
 // *updating* while its update runs, every board *paused*, and *not responding* when the Gateway
 // answers but its cockpit side sends nothing. A board its bootloader holds (#175) reads *needs
-// firmware* or *won't start*, from its row's BOOT_STATE (views' boardFirmware).
+// firmware* or *won't start*, from its row's BOOT_STATE (views' boardFirmware). A board reads
+// *updating* while this client's update of it runs. While an update through the Gateway runs, no row
+// offers a button.
 import type { DeviceStatus, FirmwareVersion } from '@shared/gateway'
 import type {
   FirmwareBanner,
@@ -40,6 +42,8 @@ export interface FirmwareInputs {
   bridge?: { uploader: boolean; bundled?: string }
   /** An update of the cockpit side runs (#187): from and to. */
   cockpitUpdating?: { from?: string; to: string }
+  /** An update of a board runs (#175): which, from and to. */
+  boardUpdating?: { nodeId: number; from?: string; to: string }
 }
 
 const text = (v: FirmwareVersion): string => `${v.major}.${v.minor}.${v.patch}`
@@ -171,10 +175,17 @@ function boardRow(v: NodeView, live: boolean, f: FirmwareInputs): FirmwareRow {
   if (live && f.cockpitUpdating) {
     return row({ ...base, status: 'paused', ...(version && { version }) })
   }
+  // This client's update of it (#175), ahead of everything its row says meanwhile: it drops off the
+  // bus as it restarts, and its bootloader reports for it.
+  const up = f.boardUpdating?.nodeId === e.nodeId ? f.boardUpdating : undefined
+  if (live && up) {
+    return row({ ...base, status: 'updating', ...(up.from && { version: up.from }), to: up.to })
+  }
   if (!live || e.availability === 'unknown') return row({ ...base, status: 'not-reported' })
   if (e.notSeen || e.availability === 'offline') {
     return row({ ...base, status: 'off', ...(version && { version }) })
   }
+  const image = !!f.release?.hasImage({ nodeId: e.nodeId })
   // Before the version: a board in its bootloader may not report one.
   const trouble = v.firmware.boot
   if (trouble) {
@@ -182,7 +193,7 @@ function boardRow(v: NodeView, live: boolean, f: FirmwareInputs): FirmwareRow {
       ...base,
       status: trouble,
       ...(version && { version }),
-      ...(f.release?.hasImage({ nodeId: e.nodeId }) && { image: true as const })
+      ...(image && { image: true as const, action: 'retry' as const })
     })
   }
   if (!version) {
@@ -194,12 +205,22 @@ function boardRow(v: NodeView, live: boolean, f: FirmwareInputs): FirmwareRow {
   }
   if (v.firmware.noBootloader) return row({ ...base, version, status: 'manual' })
   if (v.firmware.mismatch) {
-    return row({ ...base, version, status: 'mismatch', gatewayMajor: v.firmware.mismatch.gateway })
+    return row({
+      ...base,
+      version,
+      status: 'mismatch',
+      gatewayMajor: v.firmware.mismatch.gateway,
+      // Not when it runs the release already: then the Gateway is the one behind.
+      ...(image &&
+        f.release!.compare(version) !== 0 && { image: true as const, action: 'update' as const })
+    })
   }
+  const status = againstRelease(version, f.release, { nodeId: e.nodeId })
   return row({
     ...base,
     version,
-    status: againstRelease(version, f.release, { nodeId: e.nodeId })
+    status,
+    ...(status === 'update' && { action: 'update' as const })
   })
 }
 
@@ -217,7 +238,10 @@ export function firmwareSheet(
     .filter((v) => v.entry.source !== 'new')
     .map((v) => boardRow(v, live, f))
     .sort((a, b) => Number(b.attention) - Number(a.attention) || a.nodeId! - b.nodeId!)
-  const rows = [usbRow(live, f), cockpitRow(live, device, f), ...boards]
+  const all = [usbRow(live, f), cockpitRow(live, device, f), ...boards]
+  // One update at a time: no row offers another while the Gateway is busy with one.
+  const busy = live && (!!f.cockpitUpdating || !!f.boardUpdating)
+  const rows = busy ? all.map(({ action: _action, ...r }) => r) : all
   return {
     ...(f.release && { target: f.release.version }),
     rows,

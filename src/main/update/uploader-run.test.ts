@@ -21,7 +21,8 @@ function watched() {
       step: (i) => seen.steps.push(i),
       pct: (n) => seen.pct.push(n),
       note: (n) => seen.notes.push(n)
-    }
+    },
+    3
   )
   const status = (phase: UplPhaseName, extra: Partial<UplStatus> = {}) =>
     watch.status({ phase, target: 3, attempt: 0, block: 0, blocks: 0, ...extra } as UplStatus)

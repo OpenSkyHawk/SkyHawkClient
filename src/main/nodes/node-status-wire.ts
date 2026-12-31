@@ -183,6 +183,8 @@ export class NodeRoster {
    */
   private legacy?: number
   private completeAt?: number
+  /** When the request the last whole reply answered went out. */
+  private wholeAskedAt?: number
   private dirty = false
   /** The last reply that ended short of its count, until taken (takeIncompleteReply). */
   private incomplete?: IncompleteReply
@@ -203,6 +205,7 @@ export class NodeRoster {
     this.replying = false
     this.legacy = undefined
     this.completeAt = undefined
+    this.wholeAskedAt = undefined
     this.incomplete = undefined
     this.dirty = true
   }
@@ -306,6 +309,7 @@ export class NodeRoster {
           this.seen.set(id, { ...offline(seen), offlineAt: now, offlineVia: 'roster' })
         }
       }
+      this.wholeAskedAt = this.burstAt ?? this.wholeAskedAt
       this.endReply()
       this.completeAt ??= now
       this.dirty = true
@@ -349,6 +353,14 @@ export class NodeRoster {
   /** When the first complete roster (first `_NODE_STATUS_END`) since reset arrived. */
   rosterCompleteAt(): number | undefined {
     return this.completeAt
+  }
+
+  /**
+   * A whole reply has come to a request sent at `t` or later (#175: a board judged after its update,
+   * never from a row it sent before). A roster nobody asked for (the bridge's at boot) isn't one.
+   */
+  wholeSince(t: number): boolean {
+    return this.wholeAskedAt !== undefined && this.wholeAskedAt >= t
   }
 
   /** True once since the last call if the roster changed (drives throttled emits). */

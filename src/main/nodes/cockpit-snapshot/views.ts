@@ -2,6 +2,7 @@
 // reads as on the plan, computed once per snapshot from the node model and the telemetry. The
 // client applies no thresholds — a warning is always a flag a board raised itself, with one
 // finding of the client's own: a board on another firmware major than the Gateway (#171).
+import { NODE_BOOT_STATE } from '@shared/firmware'
 import type { GatewayFirmware } from '@shared/gateway'
 import type {
   BoardFirmware,
@@ -58,11 +59,14 @@ export const FW_MISMATCH = 'FW MISMATCH'
  * bootloader holds it or it has none (#175): the one judgement the sheet, Attention, the tile and
  * the panel read. A board its bootloader holds is no mismatch: the row keeps the old app's version
  * (PanelBridge updates only the bootloader bytes), and Needs firmware already says to reflash it.
+ * Nor is one whose bootloader is being written to: that version is on its way out.
  */
 export function boardFirmware(e: NodeModelEntry, gateway?: GatewayFirmware): BoardFirmware {
   const version = reportedVersion(e.status)
   const boot = bootTrouble(e.status)
-  const mismatch = boot ? undefined : majorMismatch(version, gateway)
+  const state = e.status?.bootState ?? NODE_BOOT_STATE.APP
+  const writing = !!(state & NODE_BOOT_STATE.UPDATING) && state !== NODE_BOOT_STATE.UPDATING
+  const mismatch = boot || writing ? undefined : majorMismatch(version, gateway)
   return {
     version,
     ...(versionNotReported(e.status) && { notReported: true as const }),

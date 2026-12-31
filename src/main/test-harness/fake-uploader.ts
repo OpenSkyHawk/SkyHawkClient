@@ -98,10 +98,10 @@ export class FakeUploader {
    */
   bundleGone = false
   /**
-   * Called as each flash ends, with its result and the version then reported: the test's bridge
-   * reacts (its version, its silence).
+   * Called as each flash ends, with its result, the version then reported and the target: the
+   * test's bridge or board reacts (its version, its silence).
    */
-  onFlashEnd?: (result: UplResultName, reported: string) => void
+  onFlashEnd?: (result: UplResultName, reported: string, target: number) => void
 
   private img = new Uint8Array(UPL_PROTO.maxImageBytes)
   private len = 0
@@ -266,7 +266,7 @@ export class FakeUploader {
           : '0.0.0'
       this.lastFw = ver(reported)
       this.state = UPL_STATE.STAGED // the image stays staged: the client may flash it again
-      this.onFlashEnd?.(script.result ?? 'OK', reported)
+      this.onFlashEnd?.(script.result ?? 'OK', reported, target)
       if (!this.clientHere()) return
       const p = new Uint8Array(CAL_PAYLOAD_LEN[UPL_TYPE.UPL_RESULT]!)
       p[RESULT.RESULT] = result

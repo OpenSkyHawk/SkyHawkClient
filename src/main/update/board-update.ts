@@ -1,0 +1,349 @@
+// Updating a board on the bus (#175, NODE_ID 1-63) from a saved release, through the Gateway's
+// uploader (#366). The release's image is always sent: read from the saved copy, checked against
+// the board by its identity block, staged on the Gateway, then flashed to the board.
+//
+// The flash itself, its phases as steps, the retry note, a loss of contact and what each result
+// leaves behind are every target's (uploader-run.ts). This owns what is a board's own: its confirm
+// checks (the Gateway's cockpit side current, the image built for this NODE_ID and kind), the majors
+// warning, and the results that can be false. The Gateway confirms a board from its restart alone,
+// so a slow start reads TIMEOUT and a late row VERSION_MISMATCH while the new firmware runs; and a
+// USB side that lost power lost the result. Each of those is judged from the board's own row in the
+// first whole roster asked for after it — with a limit, so a run always ends.
+import type { LogEventInput } from '@shared/events'
+import { BOOT_STATE, NODE_BOOT_STATE, NODE_KINDS, UPL_PROTO, UPL_TARGET } from '@shared/firmware'
+import type { ReleaseTarget } from '@shared/releases'
+import type { UpdateCheck, UpdateMajors, UpdateState, UpdateStepKey } from '@shared/update'
+import { parseIdentity } from './firmware-image'
+import type { FlowView, RunResult, StepReport, UpdateFlow } from './update-flow'
+import { failed, FlashWatch, UploaderRun, type ReadImage, type Settled } from './uploader-run'
+import { UplRefused, type FlashEnd, type UploaderClient } from './uploader/uploader-client'
+
+/** A board's rough time (the design's "33 KB · about 5 s"). */
+export const BOARD_ESTIMATE_SEC = 5
+
+const STEPS: readonly UpdateStepKey[] = ['stage', 'boot', 'write', 'verify', 'restart', 'ver']
+
+/** A board the Firmware sheet offers an update for, as it stands when the dialog opens. */
+export interface UpdatableBoard {
+  name: string
+  /** What it is: its own report first, else what is stored for it. Undefined: neither fits. */
+  kind?: 'pdu' | 'panel'
+  /** The version its row reports. */
+  version?: string
+  /** Its bootloader holds it: the update is a retry. */
+  boot?: 'needs-firmware' | 'wont-start'
+  /** It runs another major than the Gateway. */
+  mismatch?: true
+}
+
+/** A board's row on the bus now. */
+export interface BoardRowNow {
+  present: boolean
+  version?: string
+  /** The row's BOOT_STATE byte, the UPDATING bit included. */
+  bootState: number
+}
+
+/** What a board's update asks of the nodes and the releases (app hands each in). */
+export interface BoardPorts {
+  /** The board's image of a saved `version` (#192 getFile, its NODE_ID's `bin`, SHA-256 checked). */
+  image(
+    version: string,
+    nodeId: number
+  ): Promise<{ ok: true; bytes: Uint8Array; name: string } | { ok: false; message: string }>
+  /** The board, while its Firmware sheet row offers an update; else undefined. */
+  board(nodeId: number): UpdatableBoard | undefined
+  /** Its row now; undefined with none since the port opened. */
+  row(nodeId: number): BoardRowNow | undefined
+  /** A whole roster has come in answer to a request sent at `t` or later. */
+  wholeRosterSince(t: number): boolean
+  /** Ask for the roster now, ahead of its poll. */
+  askRoster(): void
+  /** What the Gateway must update before a board: its cockpit side, or the USB side carrying it. */
+  gatewayFirst(): 'cockpit' | 'usb' | undefined
+  /** The Gateway's major, from its cockpit side's row. */
+  gatewayMajor(): number | undefined
+  /** The other boards on the bus on another major than the Gateway. */
+  offMajor(exceptNodeId: number): { name: string; version: string }[]
+}
+
+/** The rest of what the run needs, the same as the cockpit side's. */
+export interface BoardRunPorts {
+  linkUp(): boolean
+  calibrationOpen(): boolean
+  events: (rows: LogEventInput[]) => void
+  now: () => number
+}
+
+/** The client's own waits. Not firmware values. */
+export interface BoardTiming {
+  /** How often the link is looked for while the client is cut off. */
+  pollMs: number
+  /**
+   * How long a result is judged from the roster: two of its 5 s polls and a margin, so one lost
+   * reply, or a board still starting, doesn't decide it.
+   */
+  rosterMs: number
+}
+
+const TIMING: BoardTiming = { pollMs: 1000, rosterMs: 12_000 }
+
+/** What the dialog was opened with. */
+export interface BoardOpen {
+  nodeId: number
+  board: UpdatableBoard
+  release: ReleaseTarget
+  /** The USB side answered UPL_INFO this connect. */
+  uploader: () => boolean
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+const major = (v: string) => Number(v.split('.')[0])
+
+export class BoardUpdate implements UpdateFlow {
+  readonly target: { kind: 'node'; nodeId: number }
+  readonly name: string
+  readonly to: string
+  readonly estimateSec = BOARD_ESTIMATE_SEC
+  private readonly nodeId: number
+  private readonly timing: BoardTiming
+  /** The image the Gateway holds staged is this update's: Retry flashes it again. */
+  private ours = false
+  /** The saved image, read and checked once: its bytes and identity, or why not. */
+  private image?: ReadImage
+  private readonly session: UploaderRun
+
+  constructor(
+    private readonly open: BoardOpen,
+    private readonly uploader: UploaderClient,
+    private readonly ports: BoardRunPorts,
+    private readonly boards: BoardPorts,
+    /** The run started or ended: what nodes shows meanwhile (CockpitSide owns it). */
+    private readonly running: (on: boolean) => void,
+    timing?: Partial<BoardTiming>
+  ) {
+    this.nodeId = open.nodeId
+    this.target = { kind: 'node', nodeId: open.nodeId }
+    this.name = open.board.name
+    this.to = open.release.version
+    this.timing = { ...TIMING, ...timing }
+    this.session = new UploaderRun(uploader, ports, this.timing)
+  }
+
+  steps(): readonly UpdateStepKey[] {
+    return STEPS
+  }
+
+  first(): number {
+    return 0
+  }
+
+  /** Read the image for the confirm step: whom it is built for, and its size. */
+  async prepare(): Promise<void> {
+    await this.readImage()
+  }
+
+  checks(): UpdateCheck[] {
+    const { release } = this.open
+    const img = this.image?.ok ? this.image.id : undefined
+    const first = this.boards.gatewayFirst()
+    return [
+      { kind: 'link', ok: this.ports.linkUp() },
+      { kind: 'uploader', ok: this.open.uploader() },
+      { kind: 'cockpit-side', ok: !first, ...(first && { first }) },
+      { kind: 'calibration', ok: !this.ports.calibrationOpen() },
+      {
+        kind: 'image',
+        ok: release.hasImage({ nodeId: this.nodeId }),
+        version: this.to,
+        ...(!this.image && { checking: true as const })
+      },
+      ...(img
+        ? [
+            {
+              kind: 'built-for' as const,
+              ok: img.nodeId === this.nodeId && img.nodeKind === this.nodeKind(),
+              nodeId: this.nodeId
+            },
+            {
+              kind: 'fits' as const,
+              ok: img.imageLength <= UPL_PROTO.maxImageBytes,
+              maxKb: UPL_PROTO.maxImageBytes / 1024
+            }
+          ]
+        : [])
+    ]
+  }
+
+  view(): FlowView {
+    const { board } = this.open
+    const img = this.image?.ok ? this.image.id : undefined
+    const majors = this.majors()
+    const from: Pick<UpdateState, 'from' | 'fromState'> = board.boot
+      ? { fromState: board.boot }
+      : { ...(board.version && { from: board.version }) }
+    return {
+      ...(board.kind && { boardKind: board.kind }),
+      ...from,
+      ...(board.mismatch && { mismatch: true as const }),
+      ...(img && { sizeKb: Math.ceil(img.imageLength / 1024) }),
+      ...(majors && { majors })
+    }
+  }
+
+  detachable(): boolean {
+    return this.session.detachable()
+  }
+
+  detach(): void {
+    this.session.detach()
+  }
+
+  /** The dialog closed after a result or a failure: drop what is staged (`BUSY` while flashing). */
+  close(phase: 'confirm' | 'fail' | 'done'): void {
+    if (phase === 'confirm') return
+    this.ours = false
+    void this.uploader.abort()
+  }
+
+  async run(_from: number, report: StepReport): Promise<RunResult> {
+    this.running(true)
+    try {
+      return await this.attempt(report)
+    } catch {
+      return failed({ kind: 'no-answer' }, 0)
+    } finally {
+      this.running(false)
+    }
+  }
+
+  // ── the confirm step ───────────────────────────────────────────────────────
+
+  /** The kind the image must be built for; undefined: this client can't say, so no image fits. */
+  private nodeKind(): number | undefined {
+    const { kind } = this.open.board
+    return kind && (kind === 'pdu' ? NODE_KINDS.PDU : NODE_KINDS.PANEL_GROUP)
+  }
+
+  /** Boards on another major than the Gateway once this one runs `to` (#171's rule). */
+  private majors(): UpdateMajors | undefined {
+    const gateway = this.boards.gatewayMajor()
+    if (gateway === undefined) return undefined
+    const change = major(this.to) === gateway ? undefined : major(this.to)
+    const stays = this.boards.offMajor(this.nodeId)
+    if (change === undefined && !stays.length) return undefined
+    return { gateway, ...(change !== undefined && { change }), ...(stays.length && { stays }) }
+  }
+
+  private async readImage(): Promise<void> {
+    if (this.image?.ok) return
+    const img = await this.boards.image(this.to, this.nodeId)
+    if (!img.ok) {
+      this.image = { ok: false, message: img.message }
+      return
+    }
+    const id = parseIdentity(img.bytes)
+    this.image = id.ok ? { ok: true, bytes: img.bytes, id: id.id } : { ok: false, message: '' }
+  }
+
+  // ── the run ────────────────────────────────────────────────────────────────
+
+  private async attempt(report: StepReport): Promise<RunResult> {
+    let info = await this.uploader.info()
+    if (!info) return failed({ kind: 'no-uploader' }, 0)
+    const watch = new FlashWatch(this, report, this.nodeId)
+    // A flash already runs: this board's, left when the client was cut off, is joined; another
+    // target's is waited out. Neither can be aborted (BUSY).
+    if (info.state === 'FLASHING') {
+      const joined = await this.session.join(this.nodeId, watch, report)
+      if (joined) return this.conclude(joined, watch)
+      info = await this.uploader.info()
+      if (!info) return failed({ kind: 'no-answer' }, 0)
+    }
+    if (info.state !== 'STAGED' || !this.ours) {
+      if (info.state !== 'IDLE') await this.uploader.abort() // someone else's image
+      const r = await this.stage(report)
+      if (r) return r
+    }
+    report.step(STEPS.indexOf('boot'))
+    let end: FlashEnd
+    try {
+      end = await this.session.flash(this.nodeId, UPL_TARGET.nodeIdKeep, watch)
+    } catch (e) {
+      if (!(e instanceof UplRefused)) throw e
+      return e.reason === 'BUSY'
+        ? failed({ kind: 'busy' }, 0)
+        : failed({ kind: 'no-answer' }, STEPS.indexOf('boot'))
+    }
+    return this.conclude(await this.session.settle(end, watch, report), watch)
+  }
+
+  /** Stage the board's image; a failure as the run's result, or undefined once it is staged. */
+  private async stage(report: StepReport): Promise<RunResult | undefined> {
+    this.ours = false
+    report.step(STEPS.indexOf('stage'))
+    await this.readImage()
+    const nodeKind = this.nodeKind()
+    const damaged = {
+      kind: 'image' as const,
+      message: `The saved image of firmware ${this.to} is damaged.`
+    }
+    if (nodeKind === undefined) return failed({ kind: 'refused', why: 'wrong-kind' }, 0)
+    const r = await this.session.stage(
+      this.image!,
+      { nodeId: this.nodeId, nodeKind, version: this.to },
+      damaged,
+      report
+    )
+    if (!r) this.ours = true
+    return r
+  }
+
+  /** What the flash's end means for this board. */
+  private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
+    // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
+    if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
+    if ('powerCycled' in r) {
+      this.ours = false // the staged image was in RAM too
+      return this.judge('lost', watch)
+    }
+    // Another board's result, kept from before: this one's flash never started, or its result went.
+    if (r.outcome.target !== this.nodeId) return this.judge('lost', watch)
+    if (r.outcome.result === 'TIMEOUT') return this.judge('timeout', watch)
+    if (r.outcome.result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
+    return this.session.outcome(r.outcome, watch, this)
+  }
+
+  /**
+   * Judge the board from its own row, in the first whole roster asked for from now on: a row from
+   * before may still be the old one. A board that isn't back yet, or whose row still reads
+   * *updating*, is waited for. Ends by itself: no such roster in `rosterMs`, or the link gone that
+   * long, is *No confirmation*.
+   */
+  private async judge(why: 'timeout' | 'mismatch' | 'lost', watch: FlashWatch): Promise<RunResult> {
+    const since = this.ports.now()
+    const at = watch.furthest
+    this.boards.askRoster()
+    while (this.ports.now() < since + this.timing.rosterMs) {
+      await sleep(this.timing.pollMs / 4)
+      const row = this.boards.wholeRosterSince(since) ? this.boards.row(this.nodeId) : undefined
+      if (!row?.present) continue
+      const state = row.bootState & ~NODE_BOOT_STATE.UPDATING
+      const app = state === NODE_BOOT_STATE.APP
+      if (app && row.version === this.to) return { ok: true, reports: this.to }
+      if (row.bootState & NODE_BOOT_STATE.UPDATING) continue
+      if (state === BOOT_STATE.APP_UNSTABLE) return failed({ kind: 'wont-start' }, at, 'erased')
+      if (state === BOOT_STATE.APP_INVALID) {
+        const lost = why === 'lost' && { lost: true as const }
+        return failed({ kind: 'needs-firmware', ...lost }, at, 'erased')
+      }
+      // Still its old app, or waiting in its bootloader to go back to it: nothing was written.
+      if (why === 'lost') return failed({ kind: 'interrupted' }, at, 'refused')
+      if (why === 'mismatch' && app && row.version) {
+        return failed({ kind: 'wrong-version', reported: row.version }, at)
+      }
+      break
+    }
+    return failed({ kind: 'no-confirmation' }, at)
+  }
+}

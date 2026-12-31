@@ -155,6 +155,17 @@ export class AppServices {
         notResponding: () => !!this.connection.deviceStatus().gateway?.cockpitSide,
         // Nodes shows it: the Firmware row, the paused cockpit, the roster held.
         publish: (state) => this.nodes.cockpitSide(state),
+        // The boards (#175): the release's image, and what nodes knows about each.
+        boards: {
+          image: (version, nodeId) => this.releases.nodeImage(version, nodeId),
+          board: (nodeId) => this.nodes.boardToUpdate(nodeId),
+          row: (nodeId) => this.nodes.boardRow(nodeId),
+          wholeRosterSince: (t) => this.nodes.wholeRosterSince(t),
+          askRoster: () => this.nodes.requestNodes(),
+          gatewayFirst: () => this.nodes.gatewayFirst(),
+          gatewayMajor: () => this.connection.deviceStatus().gateway?.firmware?.version?.major,
+          offMajor: (exceptNodeId) => this.nodes.offMajor(exceptNodeId)
+        },
         events: (rows) => this.journal.report(rows),
         now: () => Date.now(),
         log: debugLog

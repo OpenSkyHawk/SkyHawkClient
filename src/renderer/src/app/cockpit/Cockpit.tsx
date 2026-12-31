@@ -15,11 +15,12 @@ export function Cockpit() {
     <CockpitTab
       psuView={psuView}
       releaseCard={<ReleaseCard />}
-      // The Gateway's USB side (#173) and its cockpit side (#187). The cockpit side's *Update*
+      // The Gateway's USB side (#173), its cockpit side (#187) and the boards by NODE_ID (#175). The cockpit side's *Update*
       // opens the USB side's first while that is behind the release: it carries the newer one.
       onUpdate={(row, action) => {
         if (row === 'usb' || action === 'usb-first') openUpdate({ kind: 'usb' })
         else if (row === 'cockpit') openUpdate({ kind: 'cockpit' })
+        else openUpdate({ kind: 'node', nodeId: Number(row) })
       }}
     />
   )

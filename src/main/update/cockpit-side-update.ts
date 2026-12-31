@@ -14,7 +14,7 @@ import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCheck, UpdateStepKey } from '@shared/update'
 import { parseIdentity } from './firmware-image'
 import type { FlowView, RunResult, StepReport, UpdateFlow } from './update-flow'
-import { failed, FlashWatch, UploaderRun, type ReadImage } from './uploader-run'
+import { failed, FlashWatch, UploaderRun, type ReadImage, type Settled } from './uploader-run'
 import { UplRefused, type FlashEnd, type UploaderClient } from './uploader/uploader-client'
 
 /** The cockpit side's rough time (FP07:459-462: 4.1 s from the bundle on the bench). */
@@ -215,15 +215,17 @@ export class CockpitSideUpdate implements UpdateFlow {
 
   private async attempt(report: StepReport): Promise<RunResult> {
     const up = this.uploader
-    const info = await up.info()
+    let info = await up.info()
     if (!info) return failed({ kind: 'no-uploader' }, 0)
-    const watch = new FlashWatch(this, report)
+    const watch = new FlashWatch(this, report, UPL_TARGET.bridge)
     // A flash already running (ours, from before the client lost it): never aborted (BUSY); wait
-    // for its result.
+    // for its result. A board's (#175) is waited out first.
     if (info.state === 'FLASHING') {
       report.step(this.at('boot'))
-      watch.partial = true // joined mid-flash: its earlier statuses were never seen
-      return this.settle(await up.follow(watch.status), watch, report)
+      const joined = await this.session.join(UPL_TARGET.bridge, watch, report)
+      if (joined) return this.conclude(joined, watch)
+      info = await up.info()
+      if (!info) return failed({ kind: 'no-answer' }, 0)
     }
     // Something staged that isn't this run's (a board's image, #175) would be flashed in place of
     // the bundle, and refused before the erase: drop it first.
@@ -257,7 +259,7 @@ export class CockpitSideUpdate implements UpdateFlow {
       }
     }
     this.ours = true // after any result the image stays staged (Uploader.cpp finish)
-    return this.settle(end, watch, report)
+    return this.conclude(await this.session.settle(end, watch, report), watch)
   }
 
   /** UPL_FLASH 0 (the bundle, or what this run staged). */
@@ -298,9 +300,8 @@ export class CockpitSideUpdate implements UpdateFlow {
     return r
   }
 
-  /** Until the flash's result: through any loss of contact, then what it means for node 0. */
-  private async settle(end: FlashEnd, watch: FlashWatch, report: StepReport): Promise<RunResult> {
-    const r = await this.session.settle(end, watch, report)
+  /** What the flash's end means for node 0. */
+  private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) return this.judgeFromRow(watch)

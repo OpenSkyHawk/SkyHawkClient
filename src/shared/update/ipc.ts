@@ -2,13 +2,18 @@
 // update dialog that shows it. Imported by main, preload and the renderer.
 //
 // Main decides every state: the checks, each step, the failure and the result. The renderer only
-// words them, by key. #173 brought the Gateway's USB side, #187 its cockpit side; the boards (#175)
-// add their own targets, steps and failures here.
+// words them, by key. #173 brought the Gateway's USB side, #187 its cockpit side, #175 the boards.
 //
 // Versions travel as `x.y.z` text, never as a release tag.
 
-/** What an update is for: the Gateway's USB side (#173) or its cockpit side, node 0 (#187). */
-export type UpdateTargetRef = { kind: 'usb' } | { kind: 'cockpit' }
+/**
+ * What an update is for: the Gateway's USB side (#173), its cockpit side, node 0 (#187), or a board
+ * in your cockpit, by NODE_ID (#175).
+ */
+export type UpdateTargetRef =
+  | { kind: 'usb' }
+  | { kind: 'cockpit' }
+  | { kind: 'node'; nodeId: number }
 
 /** Where the dialog is: the confirm step, the run, a failure, or the result. */
 export type UpdatePhase = 'confirm' | 'run' | 'fail' | 'done'
@@ -32,8 +37,16 @@ export type UpdateCheck =
    * image is being read and checked against the board.
    */
   | { kind: 'image'; ok: boolean; version: string; bundle?: true; checking?: true }
-  /** The Gateway's USB side has the firmware uploader (it answers UPL_INFO): the cockpit side. */
+  /**
+   * The Gateway's USB side has the firmware uploader (it answers UPL_INFO): the cockpit side and
+   * the boards.
+   */
   | { kind: 'uploader'; ok: boolean }
+  /**
+   * A board (#175): the Gateway's cockpit side is current. `first`: what to update before the board
+   * when it isn't — the cockpit side, or the USB side whose newer firmware carries it.
+   */
+  | { kind: 'cockpit-side'; ok: boolean; first?: 'cockpit' | 'usb' }
   /** No calibration session is open on the Gateway: it refuses an update meanwhile. */
   | { kind: 'calibration'; ok: boolean }
   /** The image to send was built for this board (its identity block): a staged image only. */
@@ -110,6 +123,13 @@ export type UpdateFailure =
   | { kind: 'no-confirmation' }
   /** The Gateway lost power during the update, and the board doesn't answer now. */
   | { kind: 'not-responding' }
+  /**
+   * A board waits in its bootloader with no valid firmware (#175), read from its own row after the
+   * update. `lost`: the Gateway lost power during it, and the result with it.
+   */
+  | { kind: 'needs-firmware'; lost?: true }
+  /** A board's new firmware kept restarting, so its bootloader stopped starting it (#175). */
+  | { kind: 'wont-start' }
   /** The Gateway lost power during the update, before anything was written. */
   | { kind: 'interrupted' }
   /** A calibration session is open on the Gateway: it refuses the update meanwhile. */
@@ -129,18 +149,35 @@ export type UpdateCalibration =
   /** It was cleared, and writing this computer's copy back failed. */
   | 'restore-failed'
 
+/**
+ * What the bus looks like after a board's update (#175), against the Gateway's major. Boards on
+ * different majors don't work together (#171).
+ */
+export interface UpdateMajors {
+  gateway: number
+  /** This board's new major, when it isn't the Gateway's. */
+  change?: number
+  /** Other known boards already on another major, which stay there. */
+  stays?: { name: string; version: string }[]
+}
+
 /** `update:state`: the update dialog, as main runs it. */
 export interface UpdateState {
   target: UpdateTargetRef
   /** The board's name as the Firmware sheet shows it: `Gateway · USB side`. */
   name: string
+  /** A board's kind (#175); absent for the Gateway's two sides. */
+  boardKind?: 'pdu' | 'panel'
   /** The version it reports now; absent when it reports none. */
   from?: string
+  /** A board on another major than the Gateway now (#175). */
+  mismatch?: true
   /**
-   * It reports no version because it doesn't respond (#187): the update is a retry, and the
-   * dialog shows the state in place of a version.
+   * The update is a retry, and the dialog shows the state in place of a version: the cockpit side
+   * doesn't respond (#187), or a board its bootloader holds (#175: the row still carries the old
+   * app's version).
    */
-  fromState?: 'not-responding'
+  fromState?: 'not-responding' | 'needs-firmware' | 'wont-start'
   /**
    * No image is sent: the Gateway's own firmware carries the cockpit side's (#187). Absent: the
    * image comes from a saved release.
@@ -163,6 +200,11 @@ export interface UpdateState {
    * the cockpit side's. The start waits for *I understand* (`ack`).
    */
   halves?: { usb: number; cockpit: number }
+  /**
+   * A board (#175): boards on another major than the Gateway's cockpit side after this update. The
+   * start waits for *I understand* (`ack`).
+   */
+  majors?: UpdateMajors
   ack: boolean
   /** Every check passes, and *I understand* is ticked when it's asked for. */
   canStart: boolean

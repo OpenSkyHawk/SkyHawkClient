@@ -1,8 +1,8 @@
 // One update target's own part of the update dialog (#187): its name, steps, checks and run. The
 // host (update-host.ts) owns what every update shares — the relay and link checks, *I understand*,
 // one update at a time, the phase, Retry from where the failure says, Close — and asks the flow
-// for the rest. The Gateway's USB side (#173) and its cockpit side (#187) are flows; the boards
-// (#175) add theirs.
+// for the rest. The Gateway's USB side (#173), its cockpit side (#187) and the boards (#175)
+// are flows.
 import type {
   UpdateCalibration,
   UpdateCheck,
@@ -35,7 +35,15 @@ export type RunResult =
 /** What a flow adds to the dialog beyond the host's own fields. */
 export type FlowView = Pick<
   UpdateState,
-  'from' | 'fromState' | 'inDrive' | 'bundle' | 'sizeKb' | 'halves'
+  | 'boardKind'
+  | 'mismatch'
+  | 'from'
+  | 'fromState'
+  | 'inDrive'
+  | 'bundle'
+  | 'sizeKb'
+  | 'halves'
+  | 'majors'
 >
 
 export interface UpdateFlow {

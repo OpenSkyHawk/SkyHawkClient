@@ -176,6 +176,19 @@ export class UploaderRun {
   }
 
   /**
+   * A flash already running when the run starts can't be aborted (BUSY). `target`'s own, from before
+   * the client lost it: how it ended, its earlier statuses never seen. Another target's: waited out,
+   * then undefined, and the run starts its own.
+   */
+  async join(target: number, watch: FlashWatch, report: StepReport): Promise<Settled | undefined> {
+    watch.partial = true
+    const r = await this.settle(await this.uploader.follow(watch.status), watch, report)
+    if (!('outcome' in r) || r.outcome.target === target) return r
+    watch.partial = false
+    return undefined
+  }
+
+  /**
    * Wait for the link and an uploader that answers: no limit of its own, the link keeps looking —
    * until Close leaves it (undefined).
    */
@@ -257,7 +270,9 @@ export class FlashWatch {
 
   constructor(
     private readonly flow: { steps(): readonly UpdateStepKey[] },
-    private readonly report: StepReport
+    private readonly report: StepReport,
+    /** The run's target: another target's statuses (a flash waited out) aren't its own. */
+    private readonly target: number
   ) {}
 
   /** The erase may have happened: seen, or not seen but statuses were missed. */
@@ -266,7 +281,7 @@ export class FlashWatch {
   }
 
   readonly status = (s: UplStatus): void => {
-    if (!s.phase) return
+    if (!s.phase || s.target !== this.target) return
     if (ERASED.has(s.phase)) this.erased = true
     const key = PHASE_STEP[s.phase]
     const idx = key ? this.flow.steps().indexOf(key) : -1
