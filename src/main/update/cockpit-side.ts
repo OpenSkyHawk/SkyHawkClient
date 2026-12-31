@@ -42,6 +42,8 @@ export interface CockpitSideDeps extends CockpitSidePorts {
   link: UploaderLink
   /** The cockpit side doesn't respond now (the Gateway's health says so). */
   notResponding(): boolean
+  /** The same, judged by requests sent at `t` or later: not a verdict from before that. */
+  notRespondingSince(t: number): boolean
   publish(state: CockpitSideState): void
   /** Everything a board's update needs besides (#175); none: no board updates. */
   boards?: BoardPorts
@@ -77,10 +79,16 @@ export class CockpitSide {
 
   constructor(private readonly deps: CockpitSideDeps) {
     this.uploader = new UploaderClient(deps.link, deps.uploaderTiming, deps.log)
-    this.leftBehind = new LeftBehinds(deps.now, (target, t) => {
-      if (!deps.boards?.wholeRosterSince(t)) return false
+    this.leftBehind = new LeftBehinds(deps.now)
+  }
+
+  /** A roster reply ended (nodes): rows newer than the last attempt take over from what it left. */
+  rosterCame(): void {
+    const boards = this.deps.boards
+    this.leftBehind.rowsCame((target, t) => {
+      if (!boards?.wholeRosterSince(t)) return false
       if (target === UPL_TARGET.bridge) return true // it answered, so it runs
-      const row = deps.boards.row(target)
+      const row = boards.row(target)
       return !!row?.present && !(row.bootState & NODE_BOOT_STATE.UPDATING)
     })
   }
@@ -257,12 +265,12 @@ export class CockpitSide {
   }
 
   /**
-   * The Gateway's health says so, or will: the last attempt left it in its bootloader. Not after one
-   * that ended with it running, though its row is still to come.
+   * The Gateway's health says so, or will: the last attempt left it in its bootloader. After one that
+   * ended with it running, only a verdict from since then counts: an older one may still stand.
    */
   private notResponding(): boolean {
     const known = this.leftBehind.of(UPL_TARGET.bridge)
-    if (known?.runs) return false
+    if (known?.runs) return this.deps.notRespondingSince(known.t)
     return known?.left === 'erased' || this.deps.notResponding()
   }
 

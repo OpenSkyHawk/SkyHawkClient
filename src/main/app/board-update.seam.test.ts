@@ -1052,7 +1052,7 @@ describe('#177 the update history, over a board’s update', { timeout: 20_000 }
   })
 
   it('history.reopened: after a run left cut off, its version isn’t known', async () => {
-    const { app, gw } = await launch()
+    const { app, gw, sim } = await launch()
     await open(app, gw)
     gw.uploader.stepMs = 3_000
     const { done } = await start(app, gw)
@@ -1061,10 +1061,11 @@ describe('#177 the update history, over a board’s update', { timeout: 20_000 }
     app.invoke(CTRL.updateClose)
     await gw.run(100)
     await done
+    // Whole rosters come again, the board's row still from the update: not what it runs.
+    sim.pdu = board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })
+    gw.uploader.powerCycle()
     gw.plug()
-    await gw.run(3_000)
-    gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
-    await gw.run(500)
+    await gw.run(12_000, 100)
     await open(app, gw)
     expect(update(app)!.phase).toBe('confirm')
     expect(update(app)!.from).toBeUndefined()

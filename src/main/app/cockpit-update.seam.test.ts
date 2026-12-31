@@ -494,6 +494,81 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
   })
 
+  describe('history.reopened (#177): it ran after the last attempt, then stopped responding', () => {
+    const NO_ANSWER = {
+      steps: [{ phase: 'ENTERING_BOOT' as const }],
+      result: 'NO_RESPONSE' as const
+    }
+    /** The sheet says so; so must its dialog, and the history of a Retry nobody answers. */
+    async function saysNotResponding(app: Services, gw: ReturnType<typeof gateway>) {
+      expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'not-responding', action: 'retry' })
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'not-responding' })
+      expect(update(app)!.from).toBeUndefined()
+      gw.uploader.next = NO_ANSWER
+      await runUpdate(app, gw)
+      const last = app.lastPush('update:history')!.last!
+      expect(last).toMatchObject({
+        fromState: 'not-responding',
+        result: { kind: 'failed', failure: { kind: 'no-response' } }
+      })
+      expect(last.from).toBeUndefined()
+    }
+    async function updated(wrongVersion: boolean, silent = false) {
+      const r = await launch({ bridge: '0.2.9' })
+      if (silent) r.gw.roster(false)
+      if (wrongVersion) {
+        r.gw.uploader.next = { result: 'VERSION_MISMATCH', reports: '0.2.8' }
+      }
+      r.app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      await runUpdate(r.app, r.gw)
+      expect(update(r.app)).toMatchObject(
+        wrongVersion
+          ? { phase: 'fail', failure: { kind: 'wrong-version', reported: '0.2.8' } }
+          : { phase: 'done' }
+      )
+      return r
+    }
+
+    for (const wrongVersion of [false, true]) {
+      const after = wrongVersion ? 'a wrong version' : 'an OK'
+
+      it(`after 60 s of normal running, following ${after}`, async () => {
+        const { app, gw } = await updated(wrongVersion)
+        app.invoke(CTRL.updateClose)
+        await gw.run(60_000, 100)
+        gw.roster(false)
+        await gw.run(30_000, 100)
+        await saysNotResponding(app, gw)
+      })
+
+      it(`straight after ${after}, before any roster`, async () => {
+        const { app, gw } = await updated(wrongVersion, true)
+        app.invoke(CTRL.updateClose)
+        await gw.run(45_000, 100)
+        await saysNotResponding(app, gw)
+      })
+    }
+
+    it('a verdict from before a successful retry doesn’t count; one judged after it does', async () => {
+      const { app, gw } = await launch({ bridge: null })
+      await gw.run(12_000, 100)
+      gw.roster(false)
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ fromState: 'not-responding' })
+      await runUpdate(app, gw)
+      expect(update(app)?.phase).toBe('done')
+      app.invoke(CTRL.updateClose)
+      expect(health(app)?.kind).toBe('not-responding') // the old verdict still stands
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+      expect(update(app)!.fromState).toBeUndefined()
+      app.invoke(CTRL.updateClose)
+      await gw.run(30_000, 100) // it never reported after all
+      await saysNotResponding(app, gw)
+    })
+  })
+
   it('history.record (#177): "from" is what it ran before, though its row changes during the run', async () => {
     const { app, gw } = await launch({ bridge: '0.2.9' })
     app.invoke(CTRL.updateOpen, { kind: 'cockpit' })

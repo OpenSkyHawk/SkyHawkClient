@@ -160,6 +160,7 @@ export class AppServices {
         linkUp: () => isLinkUp(this.connection.deviceStatus().state),
         calibrationOpen: () => this.calibration.sessionOpen,
         notResponding: () => !!this.connection.deviceStatus().gateway?.cockpitSide,
+        notRespondingSince: (t) => this.nodes.cockpitSilentSince(t),
         // Nodes shows it: the Firmware row, the paused cockpit, the roster held.
         publish: (state) => this.nodes.cockpitSide(state),
         // The boards (#175): the release's image, and what nodes knows about each.
@@ -276,6 +277,8 @@ export class AppServices {
     this.relay.onState(() => this.update.inputsChanged())
     this.connection.onStatus(() => this.update.inputsChanged())
     this.calibration.onWorkflow(() => this.update.inputsChanged())
+    // Fresh rows take over from what the last update left behind (#177).
+    this.nodes.onRoster(() => this.update.cockpit?.rosterCame())
     // A settings change, in one listener so its order is explicit: auto-connect, then the relay.
     this.settings.store.subscribe((config, prev) => {
       if (prev.autoConnect !== config.autoConnect) {

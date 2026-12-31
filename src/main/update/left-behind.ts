@@ -2,11 +2,14 @@
 // after an update ends — and never, for a cockpit side waiting in its bootloader — so until a fresh
 // row comes, a dialog opened again must not start from the row from before the attempt. One owner
 // (CockpitSide) for every such target: the dialog's "from", its footer and the history read this.
+// Each roster drops what its rows now say themselves (`rowsCame`), whether or not a dialog asks.
 import type { UpdateLeft } from '@shared/update'
 import type { RunResult } from './update-flow'
 
 /** What is known of a target from its last attempt, in place of its row. */
 export interface LeftBehind {
+  /** When the attempt ended. */
+  t: number
   left: UpdateLeft
   /** The version it reported as the attempt ended; absent: its version isn't known. */
   runs?: string
@@ -22,24 +25,18 @@ export interface LeftMemory {
 }
 
 export class LeftBehinds {
-  private readonly targets = new Map<number, LeftBehind & { t: number }>()
+  private readonly targets = new Map<number, LeftBehind>()
 
-  constructor(
-    private readonly now: () => number,
-    /** The target's own row came in answer to a request sent at `t` or later. */
-    private readonly fresh: (target: number, t: number) => boolean
-  ) {}
+  constructor(private readonly now: () => number) {}
+
+  /** A roster came. `fresh`: the target's own row answers a request sent at `t` or later. */
+  rowsCame(fresh: (target: number, t: number) => boolean): void {
+    for (const [target, { t }] of this.targets) if (fresh(target, t)) this.targets.delete(target)
+  }
 
   /** What the last attempt left on `target`, until its row says it. */
   of(target: number): LeftBehind | undefined {
-    const k = this.targets.get(target)
-    if (!k) return undefined
-    if (this.fresh(target, k.t)) {
-      this.targets.delete(target)
-      return undefined
-    }
-    const { t: _t, ...known } = k
-    return known
+    return this.targets.get(target)
   }
 
   memory(target: number): LeftMemory {
