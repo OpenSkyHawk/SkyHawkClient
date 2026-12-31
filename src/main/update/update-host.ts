@@ -59,6 +59,21 @@ export const DRIVE_WATCH_MS = 5_000
 
 const versionText = (v: Version) => `${v.major}.${v.minor}.${v.patch}`
 
+/** What the board ran before an attempt, or the state shown in place of a version. */
+type Before = Pick<UpdateState, 'from' | 'fromState' | 'inDrive'>
+
+const pick = ({ from, fromState, inDrive }: Before): Before => ({
+  ...(from && { from }),
+  ...(fromState && { fromState }),
+  ...(inDrive && { inDrive })
+})
+
+/** An attempt as the history records it once it ends; a Retry keeps the first one's `before`. */
+interface Attempt {
+  before: Before
+  entry: Omit<UpdateHistoryEntry, 't' | 'result'>
+}
+
 export class UpdateHost {
   /** The Gateway's cockpit side as the uploader reported it this connect (#187). */
   readonly cockpit?: CockpitSide
@@ -74,8 +89,8 @@ export class UpdateHost {
     result?: RunResult
     /** The version an attempt in this dialog left it running: a wrong one, not the target. */
     runs?: string
-    /** The attempt running, as the history records it once it ends. */
-    attempt?: Omit<UpdateHistoryEntry, 't' | 'result'>
+    /** The last attempt started. */
+    attempt?: Attempt
   }
   /** Update drives mounted while the link is down, as last looked for. */
   private drives = 0
@@ -203,7 +218,10 @@ export class UpdateHost {
       { kind: 'relay', ok: !this.deps.relayRunning() },
       ...flow.checks()
     ]
-    const view = flow.view()
+    // Once an attempt started, what the board ran before it: its own row moves on meanwhile.
+    const { from, fromState, inDrive, ...rest } = flow.view()
+    const before = o.attempt?.before ?? pick({ from, fromState, inDrive })
+    const view = { ...rest, ...before }
     const keys = flow.steps()
     // Steps before the first aren't listed (the USB side, from its drive).
     const first = flow.first()
@@ -406,23 +424,22 @@ export class UpdateHost {
   }
 
   /** The attempt starting now, for the history: read before the run changes what the board reports. */
-  private attempt(): Omit<UpdateHistoryEntry, 't' | 'result'> {
-    const { flow, runs } = this.open!
-    const { from, fromState, inDrive } = flow.view()
-    return {
+  private attempt(): Attempt {
+    const { flow, runs, attempt } = this.open!
+    const before = runs ? { from: runs } : (attempt?.before ?? pick(flow.view()))
+    const entry = {
       target: flow.target,
       name: flow.name,
-      ...(runs
-        ? { from: runs }
-        : { ...(from && { from }), ...(fromState && { fromState }), ...(inDrive && { inDrive }) }),
+      ...before,
       to: flow.to,
-      source: { kind: 'release', version: flow.to }
+      source: { kind: 'release' as const, version: flow.to }
     }
+    return { before, entry }
   }
 
   private record(result: UpdateHistoryResult): void {
     const attempt = this.open?.attempt
-    if (attempt) this.deps.record({ ...attempt, result })
+    if (attempt) this.deps.record({ ...attempt.entry, result })
   }
 
   private push(): void {

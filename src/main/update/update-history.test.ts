@@ -95,7 +95,12 @@ describe('UpdateHistoryLog (#177)', () => {
   })
 
   it('a damaged file: its backup, or none, with a warn row', () => {
-    const bak = log({ kind: 'fallback', data: { entries: [entry(1)] }, note: 'from backup' })
+    const bak = log({
+      kind: 'fallback',
+      data: { entries: [entry(1)] },
+      note: 'from backup',
+      aside: { kind: 'moved' }
+    })
     expect(bak.h.view().count).toBe(1)
     expect(bak.events.warn).toHaveBeenCalledExactlyOnceWith('firmware-history.json', 'from backup')
     const none = log({ kind: 'failed', note: 'damaged', aside: { kind: 'moved' } })
@@ -113,6 +118,45 @@ describe('UpdateHistoryLog (#177)', () => {
     h.record(entry(3))
     const { entries } = io.wrote as { entries: UpdateHistoryEntry[] }
     expect(entries.map((e) => e.name)).toEqual(['Board 3', 'Board 2', 'Board 1'])
+  })
+
+  it('an entry recorded while the file couldn’t be read is saved as soon as it can be', () => {
+    const { h, io } = log({ kind: 'failed', note: 'busy', aside: { kind: 'left' } })
+    h.record(entry(2))
+    io.read = file(entry(1))
+    h.view() // the renderer's pull
+    const { entries } = io.wrote as { entries: UpdateHistoryEntry[] }
+    expect(entries.map((e) => e.name)).toEqual(['Board 2', 'Board 1'])
+  })
+
+  it('a bad file stuck in place: its backup is shown, and nothing overwrites it', () => {
+    const data = { version: 1, entries: [entry(1)] }
+    const { h, io } = log({ kind: 'fallback', data, note: 'stuck', aside: { kind: 'stuck' } })
+    h.record(entry(2))
+    expect(h.view().count).toBe(2)
+    expect(io.wrote).toBeUndefined()
+  })
+
+  it('a newer client’s file is shown and never written, with one warn row', () => {
+    const { h, io, events } = log({ kind: 'read', data: { version: 2, entries: [entry(1)] } })
+    h.record(entry(2))
+    h.record(entry(3))
+    expect(h.view().count).toBe(3)
+    expect(io.wrote).toBeUndefined()
+    expect(events.warn).toHaveBeenCalledExactlyOnceWith(
+      'firmware-history.json',
+      'firmware-history.json was written by a newer client. Updates run now are not saved in it.'
+    )
+  })
+
+  it('an entry it can’t show, and a field it doesn’t know, are written back as they were', () => {
+    const odd = { ...entry(1), result: { kind: 'failed', failure: { kind: 'later', n: 1 } } }
+    const extra = { ...entry(1), note: 'later' }
+    const { h, io } = log(file(odd, extra))
+    h.record(entry(2))
+    expect(h.view().count).toBe(2)
+    const { entries } = io.wrote as { entries: unknown[] }
+    expect(entries.slice(1)).toEqual([odd, extra])
   })
 
   it('a failed write warns; the next one writes every entry', () => {

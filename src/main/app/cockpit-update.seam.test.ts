@@ -464,6 +464,56 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     expect(update(app)?.phase).toBe('done')
   })
 
+  it('history.reopened (#177): after a failed write, a new dialog never claims the old version', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    gw.roster(false) // it sits in its bootloader: nobody answers the roster
+    await runUpdate(app, gw)
+    expect(update(app)).toMatchObject({ failure: { kind: 'write-failed' }, after: 'erased' })
+    // At once, while its old row still stands, and after its silence reads as not responding.
+    for (const wait of [0, 8_000, 5_000]) {
+      app.invoke(CTRL.updateClose)
+      await gw.run(wait, 100)
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'not-responding' })
+      gw.uploader.next = { steps: [{ phase: 'ENTERING_BOOT' }], result: 'NO_RESPONSE' }
+      await runUpdate(app, gw)
+      expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'erased' })
+      const last = app.lastPush('update:history')!.last!
+      expect(last).toMatchObject({ fromState: 'not-responding', result: { after: 'erased' } })
+      expect(last.from).toBeUndefined()
+    }
+    // Updated, its row still to come: it runs what it reported.
+    app.invoke(CTRL.updateClose)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    await runUpdate(app, gw)
+    expect(update(app)?.phase).toBe('done')
+    app.invoke(CTRL.updateClose)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+  })
+
+  it('history.record (#177): "from" is what it ran before, though its row changes during the run', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    gw.uploader.stepMs = 1_000
+    const done = app.invoke(CTRL.updateStart)
+    await gw.run(9_500)
+    expect(update(app)?.phase).toBe('run')
+    app.serial.receive(row(0, 3, '0.3.0') + row(1, 1, '0.3.0') + '_NODE_STATUS_END 2\n')
+    await gw.run(500)
+    // The row did change under the run.
+    expect(app.lastPush('device:status')?.gateway?.firmware?.version).toMatchObject({ minor: 3 })
+    await gw.run(3_000)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'done', from: '0.2.9' })
+    expect(app.lastPush('update:history')!.last).toMatchObject({
+      from: '0.2.9',
+      result: { kind: 'ok' }
+    })
+  })
+
   it('bridge.write-failed: Retry re-sends UPL_FLASH 0 with no staging', async () => {
     const { app, gw } = await launch({ bundle: null, bridge: '0.2.9' })
     gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }

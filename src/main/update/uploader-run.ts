@@ -16,6 +16,7 @@ import type { LogEventInput } from '@shared/events'
 import { UPL_PROTO, type UplPhaseName } from '@shared/firmware'
 import type { UpdateFailure, UpdateLeft, UpdateRefusal, UpdateStepKey } from '@shared/update'
 import { checkImageFor, type ImageIdentity, type ImageWant } from './firmware-image'
+import type { LeftMemory } from './left-behind'
 import type { RunResult, StepReport } from './update-flow'
 import type { UplInfo, UplOutcome, UplStatus } from './uploader/upl-codec'
 import {
@@ -64,6 +65,14 @@ export function failed(
   return { ok: false, failure, at, retryFrom: 0, ...(after && { after }) }
 }
 
+/** The attempt itself may have written into the board, as its flow reports it. */
+const mayHaveWritten = (r: RunResult): boolean =>
+  r.ok ||
+  r.after === 'erased' ||
+  r.failure.kind === 'wrong-version' ||
+  r.failure.kind === 'no-confirmation' ||
+  r.failure.kind === 'unknown-result'
+
 /** A saved image, read once: its bytes and identity, or why not (#192's words, or none: damaged). */
 export type ReadImage =
   | { ok: true; bytes: Uint8Array; id: ImageIdentity }
@@ -102,18 +111,34 @@ export class UploaderRun {
   left: UpdateLeft = 'refused'
   /** An attempt in this dialog may have written: a Retry can't say "nothing was written". */
   private wrote = false
+  /** Close left the run to the Gateway: nobody will know how it ends. */
+  private detached = false
 
   constructor(
     readonly uploader: UploaderClient,
     private readonly ports: UploaderRunPorts,
-    private readonly timing: UploaderRunTiming
-  ) {}
+    private readonly timing: UploaderRunTiming,
+    /** What the last attempt left on the target, from an earlier dialog, and where this one's goes. */
+    private readonly memory?: LeftMemory
+  ) {
+    const known = memory?.known
+    if (!known) return
+    this.left = known.left
+    this.wrote = known.left !== 'refused'
+  }
+
+  /** A run ended: its result with what it leaves on the board, which the next dialog starts from. */
+  leaves(r: RunResult): RunResult {
+    const result = this.withLeft(r)
+    if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left)
+    return result
+  }
 
   /**
    * A run's result with what it leaves on the board: a flash that wrote nothing leaves what was
    * there before it, which after a failed write is no app at all.
    */
-  leaves(r: RunResult): RunResult {
+  private withLeft(r: RunResult): RunResult {
     if (r.ok) {
       this.left = 'refused'
       return r
@@ -151,9 +176,13 @@ export class UploaderRun {
     return !!this.leave
   }
 
-  /** Close while cut off: stop waiting; the Gateway finishes on its own. */
+  /** Close while cut off: stop waiting; the Gateway finishes on its own, whatever it leaves. */
   detach(): void {
-    this.leave?.()
+    if (!this.leave) return
+    this.left = 'unknown'
+    this.wrote = true
+    this.detached = true
+    this.leave()
   }
 
   /**

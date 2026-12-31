@@ -7,6 +7,7 @@ import { App } from '../src/app/App'
 import { useNav } from '../src/app/kit'
 import { Settings } from '../src/app/settings/Settings'
 import { renderScenario, settle } from './render'
+import { skyhawk } from './skyhawk-mock'
 import { connected, gateway, model, nodeStatus, panel, pdu } from './scenarios'
 
 const entry = (nodeId: number, name: string, from: string): UpdateHistoryEntry => ({
@@ -55,6 +56,18 @@ describe('T45 the update history (#177)', () => {
       '29 Nov 20:351.0.0 → 1.0.1 · release 1.0.1 · OK',
       '29 Nov 20:350.9.0 → 1.0.1 · release 1.0.1 · OK'
     ])
+  })
+
+  it('an update that ends while the tab is open joins the list (`update:history`)', async () => {
+    const sheet = await settingsTab(/PDU_Left/, /PDU_Left/)
+    const now = entry(3, 'PDU_Left', '0.8.0')
+    skyhawk().emitScenario({ history: { count: 13, last: now, boards: { 3: [now] } } })
+    const list = sheet.getByRole('list', { name: 'Update history' })
+    expect(
+      within(list)
+        .getAllByRole('listitem')
+        .map((r) => r.textContent)
+    ).toEqual(['29 Nov 20:350.8.0 → 1.0.1 · release 1.0.1 · OK'])
   })
 
   it('a panel group with none says so', async () => {

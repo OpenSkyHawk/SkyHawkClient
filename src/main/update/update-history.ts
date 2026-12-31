@@ -3,8 +3,10 @@
 // keeps the newest ones, pushes `update:history` and answers the pull. Only a log: nothing reads it
 // back to resume or retry an update.
 //
-// A problem with the file is a row in the event log and never touches the update: the entries stay
-// in memory, and the next one writes them all.
+// A problem with the file is a row in the event log and never touches the update: entries that
+// didn't reach the file stay in memory until a write takes them. As node-mapping.json
+// (nodes/mapping-file.ts), a file this client can't safely replace — unreadable, stuck in place, or
+// from a newer client — is never overwritten, and an entry it can't show is written back as it was.
 import type { Emit } from '@shared/app'
 import type {
   UpdateFailure,
@@ -17,6 +19,8 @@ import type {
   UpdateTargetRef
 } from '@shared/update'
 
+/** The file's format; a higher one is a newer client's. */
+export const HISTORY_VERSION = 1
 /** Entries kept in the file; the oldest go first. */
 export const HISTORY_MAX = 500
 /** A board's entries its views show. */
@@ -24,15 +28,18 @@ export const HISTORY_SHOWN = 3
 
 /** The event-log name of its rows: its file. */
 const TAG = 'firmware-history.json'
+const NEWER = `${TAG} was written by a newer client. Updates run now are not saved in it.`
+
+type Aside = { kind: 'moved' | 'stuck' | 'left' }
 
 /** Port: the history file under the JSON store's rules (app wires it). */
 export interface HistoryFileIO {
   read():
     | { kind: 'read'; data: unknown }
     | { kind: 'missing' }
-    | { kind: 'fallback'; data: unknown; note: string }
-    /** `left`: it couldn't be read, and is still in place. */
-    | { kind: 'failed'; note: string; aside: { kind: 'moved' | 'stuck' | 'left' } }
+    /** `aside`: only a bad file that was `moved` is out of the next write's way. */
+    | { kind: 'fallback'; data: unknown; note: string; aside: Aside }
+    | { kind: 'failed'; note: string; aside: Aside }
   write(value: unknown): { note: string } | undefined
 }
 
@@ -42,11 +49,19 @@ export interface UpdateHistoryDeps {
   now: () => number
 }
 
+/** An entry as the file holds it, and as this client shows it; undefined: it can't. */
+interface Kept {
+  raw: unknown
+  shown?: UpdateHistoryEntry
+}
+
 export class UpdateHistoryLog {
-  /** Newest first. */
-  private entries: UpdateHistoryEntry[] = []
-  /** The file's entries are in; until then nothing may overwrite it. */
-  private loaded = false
+  /** What the file holds, newest first. */
+  private saved: Kept[] = []
+  /** Entries not in the file yet, newest first: all newer than what it holds. */
+  private pending: Kept[] = []
+  /** `unread`: tried again at each use. `read-only`: a newer client's. */
+  private file: 'unread' | 'open' | 'read-only' = 'unread'
 
   constructor(
     private readonly emit: Emit<keyof UpdatePushChannels>,
@@ -57,7 +72,8 @@ export class UpdateHistoryLog {
   view(): UpdateHistory {
     this.load()
     const boards: UpdateHistory['boards'] = {}
-    for (const e of this.entries) {
+    const entries = this.all().flatMap((k) => k.shown ?? [])
+    for (const e of entries) {
       const keys = [e.target.kind === 'node' ? e.target.nodeId : e.target.kind]
       if (e.newNodeId !== undefined && e.newNodeId !== keys[0]) keys.push(e.newNodeId)
       for (const key of keys) {
@@ -65,33 +81,54 @@ export class UpdateHistoryLog {
         if (list.length < HISTORY_SHOWN) list.push(e)
       }
     }
-    const last = this.entries[0]
-    return { count: this.entries.length, ...(last && { last }), boards }
+    const last = entries[0]
+    return { count: entries.length, ...(last && { last }), boards }
   }
 
   /** An attempt ended. */
   record(entry: Omit<UpdateHistoryEntry, 't'>): void {
     this.load()
-    this.entries = [{ ...entry, t: this.deps.now() }, ...this.entries].slice(0, HISTORY_MAX)
-    if (this.loaded) {
-      const failed = this.deps.file.write({ version: 1, entries: this.entries })
-      if (failed) this.deps.events.warn(TAG, failed.note)
-      else this.deps.events.forget(TAG)
-    }
+    const e = { ...entry, t: this.deps.now() }
+    this.pending = [{ raw: e, shown: e }, ...this.pending]
+    if (this.file === 'open') this.save()
     this.emit('update:history', this.view())
   }
 
-  /** Read the file once. One that can't be read now is left as it is and tried again next time. */
-  private load(): void {
-    if (this.loaded) return
-    const r = this.deps.file.read()
-    if (r.kind === 'fallback' || r.kind === 'failed') this.deps.events.warn(TAG, r.note)
-    if (r.kind === 'failed' && r.aside.kind === 'left') return
-    this.loaded = true
-    if (r.kind === 'read' || r.kind === 'fallback') {
-      // Anything recorded while the file couldn't be read is newer than what it holds.
-      this.entries = [...this.entries, ...readEntries(r.data)].slice(0, HISTORY_MAX)
+  private all(): Kept[] {
+    return [...this.pending, ...this.saved].slice(0, HISTORY_MAX)
+  }
+
+  private save(): void {
+    const all = this.all()
+    const failed = this.deps.file.write({
+      version: HISTORY_VERSION,
+      entries: all.map((k) => k.raw)
+    })
+    if (failed) {
+      this.deps.events.warn(TAG, failed.note)
+      return
     }
+    this.saved = all
+    this.pending = []
+    this.deps.events.forget(TAG)
+  }
+
+  /** Read the file, until it could be: then what was recorded meanwhile is saved with it. */
+  private load(): void {
+    if (this.file !== 'unread') return
+    const r = this.deps.file.read()
+    const bad = r.kind === 'fallback' || r.kind === 'failed'
+    if (bad) this.deps.events.warn(TAG, r.note)
+    const data = r.kind === 'read' || r.kind === 'fallback' ? r.data : undefined
+    this.saved = readEntries(data)
+    if (bad && r.aside.kind !== 'moved') return
+    if (isRaw(data) && typeof data.version === 'number' && data.version > HISTORY_VERSION) {
+      this.file = 'read-only'
+      this.deps.events.warn(TAG, NEWER)
+      return
+    }
+    this.file = 'open'
+    if (this.pending.length) this.save()
   }
 }
 
@@ -102,10 +139,13 @@ type Raw = Record<string, unknown>
 const isRaw = (v: unknown): v is Raw => typeof v === 'object' && v !== null
 const isText = (v: unknown): v is string => typeof v === 'string'
 
-/** The entries this client can show; any other (damaged, or a newer client's) is left out. */
-function readEntries(data: unknown): UpdateHistoryEntry[] {
+/** Every entry in the file, with those this client can show read. */
+function readEntries(data: unknown): Kept[] {
   const list = isRaw(data) && Array.isArray(data.entries) ? (data.entries as unknown[]) : []
-  return list.map(readEntry).filter((e): e is UpdateHistoryEntry => !!e)
+  return list.map((raw) => {
+    const shown = readEntry(raw)
+    return { raw, ...(shown && { shown }) }
+  })
 }
 
 function readEntry(e: unknown): UpdateHistoryEntry | undefined {

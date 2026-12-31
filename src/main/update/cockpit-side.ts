@@ -5,7 +5,7 @@
 // update). Main pushes this to nodes, which shows the Firmware row, pauses the cockpit and holds the
 // roster; the "not responding" rule itself is the Gateway's health (gateway-health), which asks
 // `probe()` whether the USB side still answers.
-import { BOOT } from '@shared/firmware'
+import { BOOT, NODE_BOOT_STATE, UPL_TARGET } from '@shared/firmware'
 import type { ReleaseTarget } from '@shared/releases'
 import { BoardUpdate, type BoardPorts, type BoardTiming } from './board-update'
 import {
@@ -13,6 +13,7 @@ import {
   type CockpitSidePorts,
   type CockpitSideTiming
 } from './cockpit-side-update'
+import { LeftBehinds } from './left-behind'
 import {
   UploaderClient,
   type UplLog,
@@ -69,11 +70,19 @@ export class CockpitSide {
   /** A run was closed with its flash running; until a read says it ended. */
   private left = false
   private last = ''
+  /** What the last attempt left on each target, until its row says it. */
+  private readonly leftBehind: LeftBehinds
   /** Rises with each connect: a read that lands after the link went is dropped. */
   private connect = 0
 
   constructor(private readonly deps: CockpitSideDeps) {
     this.uploader = new UploaderClient(deps.link, deps.uploaderTiming, deps.log)
+    this.leftBehind = new LeftBehinds(deps.now, (target, t) => {
+      if (!deps.boards?.wholeRosterSince(t)) return false
+      if (target === UPL_TARGET.bridge) return true // it answered, so it runs
+      const row = deps.boards.row(target)
+      return !!row?.present && !(row.bootState & NODE_BOOT_STATE.UPDATING)
+    })
   }
 
   /** HELLO answered on a connect (the USB side's release), or didn't: read UPL_INFO after it. */
@@ -181,7 +190,8 @@ export class CockpitSide {
         bundle: !!bundled,
         ...(release && { release }),
         ...(this.usb && { usb: this.usb }),
-        notResponding: this.deps.notResponding(),
+        notResponding: this.notResponding(),
+        memory: this.leftBehind.memory(UPL_TARGET.bridge),
         uploader: () => !!this.info,
         noUploader: () => this.info === null
       },
@@ -205,14 +215,26 @@ export class CockpitSide {
    */
   boardFlow(nodeId: number, release: ReleaseTarget | undefined): BoardUpdate | undefined {
     const boards = this.deps.boards
-    const board = boards?.board(nodeId)
-    if (!boards || !board || !release?.hasImage({ nodeId })) return undefined
+    const row = boards?.board(nodeId)
+    if (!boards || !row || !release?.hasImage({ nodeId })) return undefined
+    const memory = this.leftBehind.memory(nodeId)
+    const { known } = memory
+    // Its row is from before the last attempt: what that left goes in place of what the row says.
+    const board = known
+      ? {
+          name: row.name,
+          ...(row.kind && { kind: row.kind }),
+          ...(known.runs && { version: known.runs }),
+          ...(known.boot && { boot: known.boot })
+        }
+      : row
     const from = board.boot ? undefined : board.version
     return new BoardUpdate(
       {
         nodeId,
         board,
         release,
+        memory,
         uploader: () => !!this.info,
         noUploader: () => this.info === null
       },
@@ -229,7 +251,19 @@ export class CockpitSide {
   }
 
   private from(): string | undefined {
-    return this.deps.notResponding() ? undefined : this.deps.bridgeVersion()
+    if (this.notResponding()) return undefined
+    const known = this.leftBehind.of(UPL_TARGET.bridge)
+    return known ? known.runs : this.deps.bridgeVersion()
+  }
+
+  /**
+   * The Gateway's health says so, or will: the last attempt left it in its bootloader. Not after one
+   * that ended with it running, though its row is still to come.
+   */
+  private notResponding(): boolean {
+    const known = this.leftBehind.of(UPL_TARGET.bridge)
+    if (known?.runs) return false
+    return known?.left === 'erased' || this.deps.notResponding()
   }
 
   /**

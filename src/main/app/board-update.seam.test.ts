@@ -975,6 +975,9 @@ describe('#177 the update history, over a board’s update', { timeout: 20_000 }
     const file = app.files.json(FILE)
     const again = makeServices({ paths: { files: { [FILE]: file } } })
     expect(history(again)).toEqual(both)
+    // Its launch reads the saved releases (real I/O): over before the test ends, or it runs on into
+    // the next one's app.
+    await vi.waitFor(() => expect(again.lastPush('releases:state')?.check.kind).toBe('offline'))
   })
 
   it('history.record: a board its bootloader holds is recorded by that state, not its old version', async () => {
@@ -988,6 +991,84 @@ describe('#177 the update history, over a board’s update', { timeout: 20_000 }
       fromState: 'needs-firmware',
       result: { kind: 'ok' }
     })
+  })
+
+  /** Close, and open again at once: the roster hasn't answered since. */
+  async function reopen(app: Services, gw: Gw) {
+    gw.roster(false)
+    app.invoke(CTRL.updateClose)
+    await open(app, gw)
+  }
+  const NO_ANSWER = { steps: [{ phase: 'ENTERING_BOOT' as const }], result: 'NO_RESPONSE' as const }
+
+  it('history.reopened: after a failed write, a new dialog never claims the old version', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    gw.roster(false)
+    await finish(app, gw)
+    for (let n = 0; n < 2; n++) {
+      await reopen(app, gw)
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'needs-firmware' })
+      expect(update(app)!.from).toBeUndefined()
+      gw.uploader.next = NO_ANSWER
+      await finish(app, gw)
+      expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'erased' })
+      const last = history(app).last!
+      expect(last).toMatchObject({ fromState: 'needs-firmware', result: { after: 'erased' } })
+      expect(last.from).toBeUndefined()
+    }
+    // The board's row is back: it says so itself, and once it runs an app again, that.
+    gw.roster(true)
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    await open(app, gw)
+    expect(update(app)).toMatchObject({ fromState: 'needs-firmware' })
+    app.invoke(CTRL.updateClose)
+  })
+
+  it('history.reopened: a fresh row takes over from what the last attempt left', async () => {
+    const { app, gw, sim } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    sim.pdu = board('0.2.8') // put back by other means
+    await gw.run(6_000, 100)
+    await open(app, gw)
+    expect(update(app)).toMatchObject({ from: '0.2.8' })
+    gw.uploader.next = NO_ANSWER
+    await finish(app, gw)
+    expect(history(app).last).toMatchObject({ from: '0.2.8', result: { after: 'refused' } })
+  })
+
+  it('history.reopened: after an OK, from the version it reported, not its old row’s', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.roster(false)
+    await finish(app, gw)
+    await reopen(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+  })
+
+  it('history.reopened: after a run left cut off, its version isn’t known', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    gw.unplug()
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.plug()
+    await gw.run(3_000)
+    gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+    await gw.run(500)
+    await open(app, gw)
+    expect(update(app)!.phase).toBe('confirm')
+    expect(update(app)!.from).toBeUndefined()
+    expect(update(app)!.fromState).toBeUndefined()
   })
 
   it('history.record: closed while cut off → once, its result not seen', async () => {

@@ -13,6 +13,7 @@ import { GATEWAY_NODE_ID, NODE_KINDS, UPL_PROTO, UPL_TARGET } from '@shared/firm
 import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCheck, UpdateStepKey } from '@shared/update'
 import { parseIdentity } from './firmware-image'
+import type { LeftMemory } from './left-behind'
 import type { FlowView, RunResult, StepReport, UpdateFlow } from './update-flow'
 import { failed, FlashWatch, UploaderRun, type ReadImage, type Settled } from './uploader-run'
 import { UplRefused, type FlashEnd, type UploaderClient } from './uploader/uploader-client'
@@ -64,6 +65,8 @@ export interface CockpitSideOpen {
   usb?: string
   /** The cockpit side doesn't respond: the update is a retry. */
   notResponding: boolean
+  /** What the last attempt left on it, in place of its row (CockpitSide owns it). */
+  memory: LeftMemory
   /** The USB side answered UPL_INFO this connect. */
   uploader: () => boolean
   /** It was asked this connect, and answered nothing: no uploader. */
@@ -111,7 +114,7 @@ export class CockpitSideUpdate implements UpdateFlow {
     this.to = open.to
     this.staging = !open.bundle
     this.timing = { ...TIMING, ...timing }
-    this.session = new UploaderRun(uploader, ports, this.timing)
+    this.session = new UploaderRun(uploader, ports, this.timing, open.memory)
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -170,7 +173,8 @@ export class CockpitSideUpdate implements UpdateFlow {
       img && o.usb && major(img.version) !== major(o.usb)
         ? { usb: major(o.usb), cockpit: major(img.version) }
         : undefined
-    const from = this.ports.bridgeVersion()
+    const { known } = o.memory
+    const from = known ? known.runs : this.ports.bridgeVersion()
     return {
       ...(o.bundle && { bundle: true as const }),
       ...(o.notResponding ? { fromState: 'not-responding' as const } : from && { from }),
