@@ -77,7 +77,8 @@ describe('uploader run: results', () => {
       events: () => {},
       now: () => 0
     },
-    { pollMs: 1000 }
+    { pollMs: 1000 },
+    '0.3.0'
   )
   const board = { name: 'PDU · Left', to: '0.3.0' }
   const result = (r: UplOutcome['result'], fw?: string): UplOutcome =>

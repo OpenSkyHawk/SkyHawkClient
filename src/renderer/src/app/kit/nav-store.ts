@@ -19,6 +19,8 @@ export interface NavState {
    * it — the Cockpit routes it by main's pushed `opens` (D6), never by its own reading.
    */
   cockpitOpen?: number
+  /** The tab that board's panel opens on; absent: its first (#177). */
+  cockpitOpenTab?: 'settings'
   /** The Cockpit's Adopt dialog opens when the Cockpit tab next mounts (#77). */
   cockpitAdopt?: boolean
   /** The title-bar Device popover is open — also opened by Overview's Details and Attention's cog (#94). */
@@ -27,8 +29,11 @@ export interface NavState {
   set: (patch: Partial<NavState>) => void
   /** Log › Events, with a source filter — the Cockpit's "View all in Log →". */
   showEvents: (source: EventSourceFilter) => void
-  /** The Cockpit tab with this node open, as main routes it — Connection's "›". */
-  openInCockpit: (nodeId: number) => void
+  /**
+   * The Cockpit tab with this node open, as main routes it — Connection's "›"; on its Settings tab
+   * for the update dialog's *Install another version…* (#177).
+   */
+  openInCockpit: (nodeId: number, tab?: 'settings') => void
   /** The Cockpit tab with the Adopt dialog open — the Overview's new-devices notice. */
   openAdopt: () => void
 }
@@ -43,6 +48,6 @@ export const useNav = create<NavState>((set) => ({
 
   showEvents: (source) => set({ tab: 'log', logView: 'events', eventSource: source }),
 
-  openInCockpit: (nodeId) => set({ tab: 'cockpit', cockpitOpen: nodeId }),
+  openInCockpit: (nodeId, tab) => set({ tab: 'cockpit', cockpitOpen: nodeId, cockpitOpenTab: tab }),
   openAdopt: () => set({ tab: 'cockpit', cockpitAdopt: true })
 }))

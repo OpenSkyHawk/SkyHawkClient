@@ -47,6 +47,17 @@ const ERASED: ReadonlySet<UplPhaseName> = new Set([
   'CONFIRMING'
 ])
 
+/**
+ * The erase went through: the uploader reports ERASING as it asks for it, and WRITING only once the
+ * board said it erased. From here on the app that ran before is gone for certain.
+ */
+const OLD_APP_GONE: ReadonlySet<UplPhaseName> = new Set([
+  'WRITING',
+  'VERIFYING',
+  'REBOOTING',
+  'CONFIRMING'
+])
+
 /** The phases a retry's write is through at: the note becomes "recovered". */
 const PAST_WRITE: ReadonlySet<UplPhaseName> = new Set(['VERIFYING', 'REBOOTING', 'CONFIRMING'])
 
@@ -118,6 +129,8 @@ export class UploaderRun {
     readonly uploader: UploaderClient,
     private readonly ports: UploaderRunPorts,
     private readonly timing: UploaderRunTiming,
+    /** The version the run installs. */
+    private readonly to: string,
     /** What the last attempt left on the target, from an earlier dialog, and where this one's goes. */
     private readonly memory?: LeftMemory
   ) {
@@ -130,7 +143,7 @@ export class UploaderRun {
   /** A run ended: its result with what it leaves on the board, which the next dialog starts from. */
   leaves(r: RunResult): RunResult {
     const result = this.withLeft(r)
-    if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left)
+    if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left, this.to)
     return result
   }
 
@@ -267,6 +280,22 @@ export class UploaderRun {
   }
 
   /**
+   * A flash of another version on this run's own target was waited out (#177): what it left there,
+   * which this run starts from.
+   */
+  waitedOut(s: Settled): void {
+    const result = 'outcome' in s ? s.outcome.result : undefined
+    if (result === 'NO_RESPONSE' || result === 'NO_BOOTLOADER') return // it never reached the board
+    this.left =
+      result === 'OK'
+        ? 'refused'
+        : result === 'WRITE_FAILED' || result === 'VERIFY_FAILED'
+          ? 'erased'
+          : 'unknown'
+    this.wrote = this.left !== 'refused'
+  }
+
+  /**
    * Wait for the link and an uploader that answers: no limit of its own, the link keeps looking —
    * until Close leaves it (undefined).
    */
@@ -339,6 +368,8 @@ export class UploaderRun {
 export class FlashWatch {
   furthest = 0
   erased = false
+  /** The app that ran before is gone: seen, not guessed (`mayBeErased`). */
+  oldAppGone = false
   /** Statuses may have been missed: the client was cut off, or joined a flash mid-way. */
   partial = false
   /**
@@ -366,6 +397,7 @@ export class FlashWatch {
   readonly status = (s: UplStatus): void => {
     if (!s.phase || s.target !== this.target) return
     if (ERASED.has(s.phase)) this.erased = true
+    if (OLD_APP_GONE.has(s.phase)) this.oldAppGone = true
     const key = PHASE_STEP[s.phase]
     const idx = key ? this.flow.steps().indexOf(key) : -1
     if (idx > this.furthest) {

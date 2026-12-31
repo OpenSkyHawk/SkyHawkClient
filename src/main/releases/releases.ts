@@ -15,7 +15,8 @@ import type {
   ReleaseInfo,
   ReleasesPushChannels,
   ReleasesState,
-  ReleaseTarget
+  ReleaseTarget,
+  SavedReleases
 } from '@shared/releases'
 import { FetchFailed, GitHub, RateLimited, type FetchPort } from './github'
 import {
@@ -247,12 +248,44 @@ export class Releases {
     const version = this.cache
       .list()
       .map((c) => c.version)
-      .find(
-        (v) =>
-          (!latest || compareVersions(v, latest) <= 0) &&
-          !this.deps.newerThanClient(parseVersion(v)!)
-      )
-    if (!version) return undefined
+      .find((v) => (!latest || compareVersions(v, latest) <= 0) && !this.tooNew(v))
+    return version ? this.release(version) : undefined
+  }
+
+  /** One saved release, for an update to it (#177); undefined: not saved, or too new a major. */
+  saved(version: string): ReleaseTarget | undefined {
+    const usable = this.cache.list().some((c) => c.version === version) && !this.tooNew(version)
+    return usable ? this.release(version) : undefined
+  }
+
+  /**
+   * What a manual install can pick from (#177). From what is saved and the last check: opening the
+   * list reads no image and downloads nothing.
+   */
+  installable(): SavedReleases {
+    const latest = this.target()?.version
+    const saved = this.cache.list().map(({ version, date }) => ({
+      version,
+      ...(date !== undefined && { date }),
+      ...(version === latest && { latest: true as const }),
+      ...(this.tooNew(version) && { tooNew: true as const })
+    }))
+    const newer = this.last?.newerMajor
+    const reported =
+      newer && this.tooNew(newer.version) && !saved.some((c) => c.version === newer.version)
+        ? [{ ...newer, tooNew: true as const }]
+        : []
+    return {
+      versions: [...saved.filter((c) => !c.tooNew), ...reported, ...saved.filter((c) => c.tooNew)],
+      hasImage: (version, nodeId) => this.imageFor(version, { nodeId, format: 'bin' }).ok
+    }
+  }
+
+  private tooNew(version: string): boolean {
+    return this.deps.newerThanClient(parseVersion(version)!)
+  }
+
+  private release(version: string): ReleaseTarget {
     return {
       version,
       compare: (reported) => compareVersions(reported, version),

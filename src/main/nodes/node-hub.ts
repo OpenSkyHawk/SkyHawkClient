@@ -9,6 +9,7 @@ import type {
   AdoptRequest,
   AdoptSpec,
   BootTrouble,
+  FirmwareStatus,
   MappedNode,
   MappingPatch,
   NodeDefaults,
@@ -27,7 +28,7 @@ import type {
 import type { Emit } from '@shared/app'
 import type { LogEventInput } from '@shared/events'
 import type { DeviceStatus, FirmwareVersion, GatewayStatus } from '@shared/gateway'
-import type { ReleaseTarget } from '@shared/releases'
+import type { ReleaseTarget, SavedReleases } from '@shared/releases'
 import {
   GatewayWatch,
   isLinkUp,
@@ -143,16 +144,22 @@ export interface CockpitSideInput {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run follows: its USB side isn't offered an update. */
   flashing?: true
+  /** The version each board won't start, where this client installed it last (#177). */
+  crashed?: Readonly<Record<number, string>>
   quiet: boolean
 }
 
-/** A board as its update needs it (#175): only while its Firmware sheet row offers one. */
+/**
+ * A board as its update needs it (#175): only while its Firmware sheet row offers one, or its
+ * *Install version…* the version picked (#177).
+ */
 export interface BoardToUpdate {
   name: string
   kind?: NodeKind
   version?: string
   boot?: BootTrouble
-  mismatch?: true
+  /** Its Firmware sheet status. */
+  status: FirmwareStatus
 }
 
 /** Shortest gap between takes of the PDU pages. ~3 PDUs send ~3 frames/s between them. */
@@ -349,7 +356,8 @@ export class NodeHub implements NodeLineSink {
       bridge: { uploader: s.uploader, ...(s.bundled && { bundled: s.bundled }) },
       cockpitUpdating: s.updating,
       boardUpdating: s.board,
-      flashing: s.flashing
+      flashing: s.flashing,
+      crashed: s.crashed
     })
   }
 
@@ -357,13 +365,21 @@ export class NodeHub implements NodeLineSink {
 
   /**
    * The board, while its Firmware sheet row offers *Update* or *Retry* — the sheet's own rule, so
-   * the dialog opens for nothing the sheet doesn't offer. Its kind is what it reports, else what is
+   * the dialog opens for nothing the sheet doesn't offer. `picked`: while its *Install version…*
+   * offers that version (#177), by the list's own rule. Its kind is what it reports, else what is
    * stored for it (kindOf).
    */
-  boardToUpdate(nodeId: number): BoardToUpdate | undefined {
+  boardToUpdate(nodeId: number, picked?: string): BoardToUpdate | undefined {
     const snap = this.cockpit.state()
     const row = snap.firmware.rows.find((r) => r.nodeId === nodeId)
-    if (!row?.action) return undefined
+    if (!row) return undefined
+    if (picked === undefined) {
+      if (!row.action) return undefined
+    } else {
+      const manual = snap.panels[nodeId]?.firmware.manual
+      const choice = manual?.versions.find((c) => c.version === picked)
+      if (!choice || choice.tooNew || manual?.blocked) return undefined
+    }
     const kind = this.kindOf(nodeId)
     const boot = snap.views.find((v) => v.entry.nodeId === nodeId)?.firmware.boot
     return {
@@ -371,7 +387,7 @@ export class NodeHub implements NodeLineSink {
       ...(isAdoptableKind(kind) && { kind }),
       ...(row.version && { version: row.version }),
       ...(boot && { boot }),
-      ...(row.status === 'mismatch' && { mismatch: true as const })
+      status: row.status
     }
   }
 
@@ -399,10 +415,10 @@ export class NodeHub implements NodeLineSink {
 
   /**
    * What the Gateway updates before any board: the Firmware sheet's rule (firmware-sheet's
-   * gatewayFirst).
+   * gatewayFirst). `picked`: before a version picked by hand (#177).
    */
-  gatewayFirst(): GatewayFirst | undefined {
-    return this.cockpit.gatewayFirst()
+  gatewayFirst(picked = false): GatewayFirst | undefined {
+    return this.cockpit.gatewayFirst(picked)
   }
 
   /** The boards in your cockpit, on the bus now, on another major than the Gateway (#171). */
@@ -475,9 +491,12 @@ export class NodeHub implements NodeLineSink {
     this.cockpit.firmwareChanged({ usbDrives: count })
   }
 
-  /** The release the Firmware sheet compares with changed (#173; releases' `target()`). */
-  releaseChanged(release: ReleaseTarget | undefined): void {
-    this.cockpit.firmwareChanged({ release })
+  /**
+   * The saved releases changed: the one the Firmware sheet compares with (#173; releases'
+   * `target()`), and those a board can be set to by hand (#177; `installable()`).
+   */
+  releaseChanged(release: ReleaseTarget | undefined, saved: SavedReleases): void {
+    this.cockpit.firmwareChanged({ release, saved })
   }
 
   /**

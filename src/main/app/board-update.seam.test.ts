@@ -207,17 +207,29 @@ interface Launch {
   panel?: Partial<Board>
   /** The release's version, its PDU #3 image stamped with it; default: the real 0.3.0 one. */
   release?: string
+  /** Versions saved before it, oldest first (#177). */
+  earlier?: string[]
 }
 
 /** Launch with the release saved and the Gateway connected, PDU #3 on 0.2.9. */
 async function launch(o: Launch = {}) {
-  const release = o.release ?? '0.3.0'
-  const image =
-    release === '0.3.0' ? PDU_030 : stampedImage(release, { nodeId: 3, nodeKind: NODE_KINDS.PDU })
+  const [first, ...rest] = [...(o.earlier ?? []), o.release ?? '0.3.0']
   const github = new FakeGitHub()
-  github.publish(buildRelease(release, { images: { [`pdu-left-${release}.bin`]: image } }))
+  const publish = (version: string) => {
+    const image =
+      version === '0.3.0' ? PDU_030 : stampedImage(version, { nodeId: 3, nodeKind: NODE_KINDS.PDU })
+    github.publish(buildRelease(version, { images: { [`pdu-left-${version}.bin`]: image } }))
+  }
+  publish(first!)
   const app = makeServices({ github: github.fetch, paths: { files: COCKPIT } })
-  await vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toHaveLength(1))
+  const saved = (n: number) =>
+    vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toHaveLength(n))
+  await saved(1)
+  for (const [n, version] of rest.entries()) {
+    publish(version)
+    await app.invoke(CTRL.releasesCheck)
+    await saved(n + 2)
+  }
   const sim: Sim = {
     usb: o.usb ?? '0.3.0',
     bridge: board(o.bridge ?? '0.3.0', { bootloader: o.bridgeBootloader ?? true }),
@@ -227,7 +239,7 @@ async function launch(o: Launch = {}) {
   const gw = gateway(app, sim, sim.usb)
   app.serial.open()
   await gw.run(4_000) // HELLO, the DIAG timeout, GET_CAL, UPL_INFO, and the PDU's first page
-  return { app, gw, sim }
+  return { app, gw, sim, github }
 }
 
 /** Run until `check` holds: the saved image is read with real I/O between the exchanges. */
@@ -928,13 +940,319 @@ describe('#175 a board updated from the saved release', { timeout: 30_000 }, () 
     expect(fwRow(mixed.app, '3')).toMatchObject({ status: 'mismatch', action: 'update' })
     await open(mixed.app, mixed.gw)
     expect(update(mixed.app)).toMatchObject({
-      mismatch: true,
+      status: 'mismatch',
       majors: { gateway: 1, stays: [{ version: '0.3.0' }] }
     })
     expect(update(mixed.app)!.majors!.change).toBeUndefined()
     expect(update(mixed.app)!.canStart).toBe(false)
     mixed.app.invoke(CTRL.updateAck, true)
     expect(update(mixed.app)!.canStart).toBe(true)
+  })
+})
+
+describe('#177 Install version… on a board', { timeout: 30_000 }, () => {
+  const manual = (app: Services, id = 3) => snap(app).panels[id]!.firmware.manual!
+  const listed = (app: Services, id = 3) => manual(app, id).versions.map((v) => v.version)
+  const history = (app: Services) => app.invoke(CTRL.updateHistoryGet) as UpdateHistory
+  const LEVEL = { usb: '0.4.0', bridge: '0.4.0', release: '0.4.0', earlier: ['0.3.0'] }
+
+  /** Pick a version for PDU #3, its image read. */
+  async function pick(app: Services, gw: Gw, version: string) {
+    app.invoke(CTRL.updateOpen, PDU, version)
+    await until(gw, () => expect(check(app, 'image')).not.toHaveProperty('checking'))
+  }
+  /** Start, lose the client mid-flash, and leave the run to the Gateway with Close. */
+  async function leave(app: Services, gw: Gw) {
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    await gw.run(2_000)
+    gw.unplug()
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.plug()
+    await gw.run(5_000, 50)
+    expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+  }
+
+  it('rollback.board: an earlier saved version, offline, through the same update', async () => {
+    const { app, gw, github } = await launch({ ...LEVEL, pdu: { version: '0.4.0' } })
+    github.offline = true
+    github.requests.length = 0
+    expect(manual(app)).toEqual({ versions: [{ version: '0.3.0', date: expect.any(Number) }] })
+    await pick(app, gw, '0.3.0')
+    expect(update(app)).toMatchObject({
+      manual: true,
+      status: 'ok',
+      from: '0.4.0',
+      to: '0.3.0',
+      canStart: true
+    })
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+    expect(gw.asked()).toEqual(STAGED)
+    const keep = Buffer.from(encodeFlash(3, UPL_TARGET.nodeIdKeep))
+    expect(app.serial.written().filter((w) => w[4] === UPL_TYPE.UPL_FLASH)).toHaveLength(1)
+    expect(
+      app.serial
+        .written()
+        .find((w) => w[4] === UPL_TYPE.UPL_FLASH)!
+        .includes(keep)
+    ).toBe(true)
+    expect(history(app).last).toMatchObject({
+      from: '0.4.0',
+      to: '0.3.0',
+      source: { kind: 'release', version: '0.3.0' },
+      result: { kind: 'ok' }
+    })
+    await gw.run(500)
+    expect(fwRow(app, '3')).toMatchObject({ status: 'update', version: '0.3.0' })
+    expect(manual(app).versions).toMatchObject([{ version: '0.4.0', latest: true }])
+    expect(github.requests).toEqual([])
+  })
+
+  it('version.list: main opens nothing the list doesn’t offer', async () => {
+    const { app, gw, sim } = await launch({ ...LEVEL, pdu: { version: '0.4.0' } })
+    const refused = (nodeId: number, version: string) => {
+      app.invoke(CTRL.updateOpen, { kind: 'node', nodeId }, version)
+      expect(update(app) ?? null).toBeNull()
+    }
+    refused(3, '0.4.0') // the version it runs
+    refused(3, '0.2.9') // not saved
+    expect(manual(app, 1)).toEqual({ versions: [], blocked: 'no-image' })
+    refused(1, '0.3.0')
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' }, '0.3.0') // boards only
+    expect(update(app) ?? null).toBeNull()
+    sim.pdu.present = false
+    await gw.run(16_000, 100)
+    expect(manual(app).blocked).toBe('offline')
+    refused(3, '0.3.0')
+    gw.unplug()
+    await gw.run(2_000)
+    expect(manual(app).blocked).toBe('link')
+    refused(3, '0.3.0')
+    expect(gw.asked()).toEqual([])
+  })
+
+  it('rollback.guard: leaving the Gateway’s major asks for I understand', async () => {
+    const { app, gw } = await launch({
+      usb: '1.0.0',
+      bridge: '1.0.0',
+      release: '1.0.0',
+      earlier: ['0.3.0'],
+      pdu: { version: '1.0.0' },
+      panel: { version: '1.0.0' }
+    })
+    await pick(app, gw, '0.3.0')
+    expect(update(app)!.majors).toEqual({ gateway: 1, change: 0 })
+    expect(update(app)!.canStart).toBe(false)
+    app.invoke(CTRL.updateAck, true)
+    expect(update(app)!.canStart).toBe(true)
+  })
+
+  it('decision B: a Gateway behind the latest release takes a picked version, and no Update', async () => {
+    const { app, gw } = await launch({
+      release: '0.4.0',
+      earlier: ['0.3.0'],
+      pdu: { version: '0.4.0' }
+    })
+    await pick(app, gw, '0.3.0')
+    expect(check(app, 'cockpit-side')).toEqual({ kind: 'cockpit-side', ok: true })
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    // The same board, by its *Update*: the Gateway first, as before.
+    await open(app, gw)
+    expect(update(app)).toMatchObject({ to: '0.4.0', canStart: false })
+    expect(update(app)!.manual).toBeUndefined()
+    expect(check(app, 'cockpit-side')).toMatchObject({ ok: false, first: 'usb' })
+  })
+
+  it('decision B: a cockpit side behind its USB side goes first, to the USB side’s version', async () => {
+    const { app, gw } = await launch({
+      bridge: '0.2.9',
+      release: '0.4.0',
+      earlier: ['0.3.0'],
+      pdu: { version: '0.4.0' }
+    })
+    await pick(app, gw, '0.3.0')
+    expect(check(app, 'cockpit-side')).toMatchObject({ ok: false, first: 'cockpit' })
+    expect(update(app)!.canStart).toBe(false)
+    // *Update cockpit side*: what the USB side carries, though the USB side is behind the release.
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ to: '0.3.0', bundle: true, canStart: true })
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    expect(fwRow(app, 'usb').version).toBe('0.3.0')
+    await pick(app, gw, '0.3.0')
+    expect(update(app)!.canStart).toBe(true)
+  })
+
+  it.each([
+    ['needs firmware', BOOT_STATE.APP_INVALID, 'needs-firmware'],
+    ['won’t start', BOOT_STATE.APP_UNSTABLE, 'wont-start']
+  ] as const)(
+    'decision D: a board that %s lists every version; a flash that never ran isn’t done',
+    async (_n, bootState, state) => {
+      const { app, gw } = await launch({ ...LEVEL, pdu: { version: '0.3.0', bootState } })
+      expect(manual(app).versions).toMatchObject([
+        { version: '0.4.0', latest: true },
+        { version: '0.3.0' }
+      ])
+      await pick(app, gw, '0.3.0')
+      expect(update(app)).toMatchObject({ manual: true, fromState: state, to: '0.3.0' })
+      gw.loseFlash()
+      const done = app.invoke(CTRL.updateStart)
+      await until(gw, () => expect(update(app)!.note).toEqual({ kind: 'cut-off' }), 100)
+      gw.plug()
+      await gw.run(16_000, 50)
+      await done
+      expect(fwRow(app, '3').version).toBe('0.3.0') // its row named it all along
+      expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: state } })
+      expect(history(app).last!.result.kind).toBe('failed')
+      await finish(app, gw, CTRL.updateRetry)
+      expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+    }
+  )
+
+  it('same-version: a board that ran no app and now runs it is done, its result lost', async () => {
+    const { app, gw, sim } = await launch({
+      ...LEVEL,
+      pdu: { version: '0.3.0', bootState: BOOT_STATE.APP_INVALID }
+    })
+    await pick(app, gw, '0.3.0')
+    gw.uploader.stepMs = 1_000
+    const { done } = await start(app, gw)
+    gw.unplug()
+    gw.uploader.powerCycle()
+    sim.pdu = board('0.3.0')
+    await gw.run(3_000, 100)
+    gw.plug()
+    await gw.run(12_000, 50)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+  })
+
+  it.each([
+    ['nothing seen written', 500, { phase: 'fail', failure: { kind: 'no-confirmation' } }],
+    ['the write seen', 4_500, { phase: 'done', done: { reports: '0.3.0' } }]
+  ])('same-version: over the version it runs, the result lost, %s', async (_n, ranMs, expected) => {
+    const { app, gw } = await launch({ ...LEVEL, pdu: { version: '0.4.0' } })
+    await pick(app, gw, '0.3.0')
+    gw.roster(false) // its row stays from before: the list still offers 0.3.0
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    await pick(app, gw, '0.3.0')
+    expect(update(app)).toMatchObject({ from: '0.3.0', to: '0.3.0' })
+    gw.uploader.stepMs = 1_000
+    const { done } = await start(app, gw)
+    await gw.run(ranMs)
+    gw.unplug()
+    gw.uploader.powerCycle()
+    await gw.run(3_000, 100)
+    gw.roster(true)
+    gw.plug()
+    await gw.run(12_000, 50)
+    await done
+    expect(update(app)).toMatchObject(expected)
+  })
+
+  it('joined flash: another version’s, left running, is waited out; then this one is installed', async () => {
+    const { app, gw } = await launch(LEVEL)
+    await pick(app, gw, '0.3.0')
+    await leave(app, gw)
+    expect(manual(app).blocked).toBe('updating')
+    gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+    await gw.run(500)
+    await open(app, gw)
+    expect(update(app)!.to).toBe('0.4.0')
+    const sent = gw.asked().length
+    const done = app.invoke(CTRL.updateStart)
+    await gw.run(2_000)
+    // The other version's progress isn't this run's.
+    expect(update(app)!.steps[0]).toMatchObject({ key: 'stage', state: 'on' })
+    await until(gw, () => expect(update(app)?.phase).toBe('done'), 100)
+    await done
+    expect(update(app)!.done).toEqual({ reports: '0.4.0' })
+    expect(gw.asked().slice(sent)).toEqual(['UPL_ABORT', ...STAGED])
+    expect(history(app).last).toMatchObject({ to: '0.4.0', result: { kind: 'ok' } })
+  })
+
+  it('joined flash: the same version’s, left running, is this run’s, a failure too', async () => {
+    const { app, gw } = await launch(LEVEL)
+    await open(app, gw)
+    gw.uploader.next = { result: 'WRITE_FAILED' }
+    await leave(app, gw)
+    gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+    await gw.run(500)
+    await open(app, gw)
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: 'write-failed' } })
+    expect(gw.asked()).toEqual(STAGED)
+  })
+
+  it.each([
+    ['ended on this version: joined', { reports: '0.4.0' }, []],
+    ['failed: this run installs its own', { result: 'WRITE_FAILED' }, ['UPL_ABORT', ...STAGED]]
+  ] as const)(
+    'joined flash: one nothing here started (before a client restart) that %s',
+    async (_n, script, asked) => {
+      const { app, gw } = await launch(LEVEL)
+      gw.unplug()
+      await gw.run(1_000)
+      gw.uploader.stepMs = 2_000
+      gw.uploader.state = UPL_STATE.STAGED
+      gw.uploader.next = script
+      gw.uploader.receive(buildFrame(UPL_TYPE.UPL_FLASH, 1, encodeFlash(3, UPL_TARGET.nodeIdKeep)))
+      gw.plug()
+      await gw.run(3_000)
+      gw.push(row(3, NODE_KINDS.PDU, board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })))
+      await gw.run(500)
+      await open(app, gw)
+      expect(gw.uploader.state).toBe(UPL_STATE.FLASHING)
+      const sent = gw.asked().length
+      await finish(app, gw)
+      expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.4.0' } })
+      expect(gw.asked().slice(sent)).toEqual(asked)
+    }
+  )
+
+  it('won’t start: the version this client installed last is left out, until another install', async () => {
+    const { app, gw, sim } = await launch({ ...LEVEL, pdu: { version: '0.3.0' } })
+    await open(app, gw)
+    // 0.4.0 restarts before it can report: the row goes on naming 0.3.0, which ran.
+    gw.uploader.next = { result: 'TIMEOUT' }
+    gw.after.flash = () => void (sim.pdu.bootState = BOOT_STATE.APP_UNSTABLE)
+    await finish(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'fail', failure: { kind: 'wont-start' } })
+    app.invoke(CTRL.updateClose)
+    await gw.run(12_000, 100) // fresh rows don't drop it
+    expect(fwRow(app, '3')).toMatchObject({ status: 'wont-start', version: '0.3.0' })
+    expect(listed(app)).toEqual(['0.3.0'])
+    gw.after.flash = (_r, reported) => void (sim.pdu = board(reported))
+    await pick(app, gw, '0.3.0')
+    await finish(app, gw)
+    expect(update(app)?.phase).toBe('done')
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    expect(listed(app)).toEqual(['0.4.0'])
+    // Held again, by nothing this client installed: nothing says which version, so all are listed.
+    sim.pdu.bootState = BOOT_STATE.APP_UNSTABLE
+    await gw.run(6_000, 100)
+    expect(listed(app)).toEqual(['0.4.0', '0.3.0'])
+  })
+
+  it('a board’s row is asked for as its update ends, for the list', async () => {
+    const { app, gw } = await launch({ ...LEVEL, pdu: { version: '0.3.0' } })
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    await finish(app, gw)
+    await gw.run(200)
+    expect(listed(app)).toEqual(['0.4.0', '0.3.0'])
   })
 })
 

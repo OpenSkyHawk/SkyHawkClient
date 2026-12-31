@@ -104,10 +104,13 @@ export class CockpitSnapshotHost {
     if (publish) this.publish()
   }
 
-  /** What the Gateway updates before any board (#175), from the same inputs as the sheet. */
-  gatewayFirst(): GatewayFirst | undefined {
+  /**
+   * What the Gateway updates before any board (#175), from the same inputs as the sheet; `picked`:
+   * before a version picked by hand (#177).
+   */
+  gatewayFirst(picked: boolean): GatewayFirst | undefined {
     const device = this.source.device()
-    return gatewayFirst(isLinkUp(device.state), device, this.firmware)
+    return gatewayFirst(isLinkUp(device.state), device, this.firmware, picked)
   }
 
   /** `device:status` went out: the link's state or the Gateway's health changed. */

@@ -4034,6 +4034,17 @@ select.input {
   align-items: center;
   gap: 8px;
 }
+/* a board's manual install (#177): the version list, and *From file…* beside it */
+.fw__alt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: stretch;
+}
+.fw__alt .input {
+  width: 100%;
+  min-width: 0;
+}
 /* a board's own update button, across its Firmware section (#175) */
 .fw__main {
   width: 100%;

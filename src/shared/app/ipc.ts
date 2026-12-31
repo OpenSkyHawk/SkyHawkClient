@@ -372,7 +372,7 @@ export interface SkyhawkApi {
   /** The dialog as main holds it (null: none open): a reloaded renderer's pull. */
   getUpdate(): Promise<UpdateState | null>
   /** Open the confirm step for `target`; refused while another update runs. */
-  updateOpen(target: UpdateTargetRef): Promise<void>
+  updateOpen(target: UpdateTargetRef, version?: string): Promise<void>
   /** Tick or untick *I understand*. */
   updateAck(on: boolean): Promise<void>
   updateStart(): Promise<void>

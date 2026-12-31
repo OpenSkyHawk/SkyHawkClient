@@ -10,6 +10,7 @@ import {
   type BoardActions,
   type BoardPanel,
   type FaultBox,
+  type ManualInstall,
   type FedBoard,
   type FirmwareRow,
   type NodeModelEntry,
@@ -164,9 +165,17 @@ export function nodeFaultBoxes(v: NodeView): FaultBox[] {
  * sheet and the panel. A board its bootloader holds may read 0.0.0: its row's note says why, so
  * the not-reported hint is left out.
  */
-export function boardFirmwareRows(v: NodeView, row?: FirmwareRow): BoardPanel['firmware'] {
+export function boardFirmwareRows(
+  v: NodeView,
+  row?: FirmwareRow,
+  manual?: ManualInstall
+): BoardPanel['firmware'] {
   const { version, notReported, boot, noBootloader } = v.firmware
-  const r = { ...(row && { row }), ...(noBootloader && { noBootloader }) }
+  const r = {
+    ...(row && { row }),
+    ...(noBootloader && { noBootloader }),
+    ...(manual && { manual })
+  }
   if (version) return { installed: versionText(version), ...r }
   if (!notReported) return { installed: DASH, ...r }
   return {
@@ -407,14 +416,16 @@ function fedBoards(members: Members, views: NodeView[], pduId: number): FedBoard
  * group shows its resolved power zone (D7: `zones`, one per board). A PDU feeds the boards in your
  * cockpit whose zone it is, hidden ones included; that count is what Forget says it unlinks (X7: an
  * outage counts only the ones that could have dropped with it, pduOutages). `firmware`: the Firmware
- * sheet's rows (#175), each board's beside its version.
+ * sheet's rows (#175), each board's beside its version. `manual`: what its *Install version…* offers
+ * (#177).
  */
 export function boardPanels(
   views: NodeView[],
   outages: PduOutage[],
   members: Members,
   zones: ReadonlyMap<number, PowerZone>,
-  firmware: FirmwareRow[] = []
+  firmware: FirmwareRow[] = [],
+  manual?: (v: NodeView) => ManualInstall | undefined
 ): Record<number, BoardPanel> {
   const out: Record<number, BoardPanel> = {}
   for (const v of views) {
@@ -422,7 +433,8 @@ export function boardPanels(
     if (!members.get(e.nodeId)) continue
     const fw = boardFirmwareRows(
       v,
-      firmware.find((r) => r.nodeId === e.nodeId)
+      firmware.find((r) => r.nodeId === e.nodeId),
+      manual?.(v)
     )
     let p: BoardPanel
     if (e.kind === 'pdu') {

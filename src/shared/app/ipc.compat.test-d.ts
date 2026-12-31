@@ -165,6 +165,11 @@
 // — with one intent, `update:history-get` (getUpdateHistory, the renderer's pull on load). No other
 // channel, intent or method changed.
 //
+// #177 PR 2 (*Install version…* on a board): `update:open` (updateOpen) takes an optional second
+// argument, a saved version picked by hand. Type changes besides: `BoardPanel.firmware` gained
+// `manual` (ManualInstall); `UpdateState` gained `manual` and `status`, which replaces `mismatch`.
+// No channel, intent or method was added, removed or renamed.
+//
 // Type-only: never imported, never run, not matched by vitest (`*.test.ts`) or the build.
 import type { Mutate, StoreApi } from 'zustand/vanilla'
 import type {} from 'zustand/middleware' // registers the subscribeWithSelector store mutator
@@ -416,7 +421,7 @@ interface OldSkyhawkApi {
   checkReleases(): Promise<void>
   clearReleases(): Promise<void>
   getUpdate(): Promise<UpdateState | null>
-  updateOpen(target: UpdateTargetRef): Promise<void>
+  updateOpen(target: UpdateTargetRef, version?: string): Promise<void>
   updateAck(on: boolean): Promise<void>
   updateStart(): Promise<void>
   updateRetry(): Promise<void>

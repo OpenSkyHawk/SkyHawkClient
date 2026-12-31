@@ -21,23 +21,40 @@ export interface LeftBehind {
 export interface LeftMemory {
   /** As it stands now: a roster may drop it while the dialog is open. */
   readonly known: LeftBehind | undefined
-  /** An attempt that may have written ended. */
-  ended(r: RunResult, left: UpdateLeft): void
+  /** An attempt to install `to` that may have written ended. */
+  ended(r: RunResult, left: UpdateLeft, to: string): void
 }
 
 export class LeftBehinds {
   private readonly targets = new Map<number, LeftBehind>()
+  /**
+   * The version each target won't start, where this client's own last install there ended so (#177),
+   * and when. Its row stays in that state and can't name the version, so fresh rows don't drop it:
+   * only an app running there again, or another install, does.
+   */
+  private readonly crashes = new Map<number, { t: number; version: string }>()
 
   constructor(private readonly now: () => number) {}
 
   /**
    * A roster came. `fresh`: the target's own row answers a request sent at `t` or later. True when
-   * that dropped something.
+   * that dropped something. `runs`: that row says an app runs on it.
    */
-  rowsCame(fresh: (target: number, t: number) => boolean): boolean {
-    const before = this.targets.size
+  rowsCame(
+    fresh: (target: number, t: number) => boolean,
+    runs: (target: number) => boolean
+  ): boolean {
+    const before = this.targets.size + this.crashes.size
     for (const [target, { t }] of this.targets) if (fresh(target, t)) this.targets.delete(target)
-    return this.targets.size !== before
+    for (const [target, { t }] of this.crashes) {
+      if (fresh(target, t) && runs(target)) this.crashes.delete(target)
+    }
+    return this.targets.size + this.crashes.size !== before
+  }
+
+  /** The versions that won't start, by target (`crashes`). */
+  crashed(): Record<number, string> {
+    return Object.fromEntries([...this.crashes].map(([target, c]) => [target, c.version]))
   }
 
   /** What the last attempt left on `target`, until its row says it. */
@@ -51,18 +68,20 @@ export class LeftBehinds {
       get known() {
         return known()
       },
-      ended: (r, left) => this.ended(target, r, left)
+      ended: (r, left, to) => this.ended(target, r, left, to)
     }
   }
 
   /** An attempt that may have written ended. One that wrote nothing changes nothing known. */
-  private ended(target: number, r: RunResult, left: UpdateLeft): void {
+  private ended(target: number, r: RunResult, left: UpdateLeft, to: string): void {
     const runs = r.ok
       ? r.reports
       : r.failure.kind === 'wrong-version'
         ? r.failure.reported
         : undefined
     const wontStart = !r.ok && r.failure.kind === 'wont-start'
+    this.crashes.delete(target)
+    if (wontStart) this.crashes.set(target, { t: this.now(), version: to })
     this.targets.set(target, {
       t: this.now(),
       left,

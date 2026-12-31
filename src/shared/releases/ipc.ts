@@ -66,6 +66,28 @@ export interface ReleaseTarget {
   hasImage(of: { side: 'usb' } | { nodeId: number }): boolean
 }
 
+/** A release a manual install lists (#177). */
+export interface InstallChoice {
+  version: string
+  /** When it was published; absent when that wasn't saved. */
+  date?: number
+  /** The one the Firmware sheet compares with (`ReleaseTarget`). */
+  latest?: true
+  /** On a newer major than this client supports: listed, never installed. */
+  tooNew?: true
+}
+
+/**
+ * The releases a manual install can pick from (#177): main-side only, never pushed. App hands it to
+ * the Cockpit snapshot, which lists each board's own.
+ */
+export interface SavedReleases {
+  /** The saved ones, newest first; then those on a major too new for this client, saved or not. */
+  versions: InstallChoice[]
+  /** The saved release has an app image for this NODE_ID: its manifest only, never a file read. */
+  hasImage(version: string, nodeId: number): boolean
+}
+
 /** `releases:state`: everything the firmware-update surfaces show about releases. */
 export interface ReleasesState {
   check: ReleaseCheck

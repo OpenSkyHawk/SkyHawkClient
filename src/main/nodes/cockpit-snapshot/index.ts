@@ -38,6 +38,7 @@ import type {
   NodeModel,
   NodeRegistryInfo,
   NodeTelemSnapshot,
+  NodeView,
   StrayItem
 } from '@shared/nodes'
 import { adoptRows } from './adopt'
@@ -52,6 +53,7 @@ import {
 } from './firmware-sheet'
 import { boardZones } from '../power-zone'
 import { boardOpens, cockpitMembers } from './members'
+import { manualInstall } from './manual-install'
 import { boardPanels, zoneChoices } from './panels'
 import { planZones } from './plan-zones'
 import { settingsNodes } from './registry-rows'
@@ -102,6 +104,15 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
     flag: strayFlag(v.entry)
   }))
   const firmware = firmwareSheet(views, live, i.device, i.firmware ?? {})
+  const f = i.firmware ?? {}
+  const manual = (v: NodeView) =>
+    manualInstall(v, {
+      live,
+      cockpitSilent: !!i.device.gateway?.cockpitSide,
+      updating: !!f.cockpitUpdating || !!f.boardUpdating || !!f.flashing,
+      saved: f.saved,
+      crashed: f.crashed?.[v.entry.nodeId]
+    })
   const snapshot: CockpitSnapshot = {
     rev: i.rev,
     live,
@@ -118,7 +129,7 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
       i.device.gateway,
       firmware.rows
     ),
-    panels: boardPanels(views, outages, members, zones, firmware.rows),
+    panels: boardPanels(views, outages, members, zones, firmware.rows, manual),
     opens: boardOpens(views, members),
     zones: zoneChoices(views, members),
     adopt: adoptRows(views, members),

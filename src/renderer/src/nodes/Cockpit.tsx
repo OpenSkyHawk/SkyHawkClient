@@ -33,7 +33,8 @@ export function Cockpit({
   psuView,
   releaseCard,
   updateHistory,
-  onUpdate = () => {}
+  onUpdate = () => {},
+  onInstall = () => {}
 }: {
   psuView: PsuView
   releaseCard?: ReactNode
@@ -44,6 +45,8 @@ export function Cockpit({
    * update dialog, #173, #187). A board's panel offers its row's too (#175).
    */
   onUpdate?: (row: string, action: 'update' | 'retry' | 'usb-first') => void
+  /** A version picked in a board's *Install version…* (#177). */
+  onInstall?: (nodeId: number, version: string) => void
 }) {
   /** Everything the tab decides, as main built it (cockpit:snapshot, R3.2). */
   const snap = useNodesStore((s) => s.cockpit)
@@ -57,6 +60,11 @@ export function Cockpit({
   const [focusPdu, setFocusPdu] = useState<number | null>(null)
   /** NODE_ID whose side panel is open: the node panel, or the PDU panel for a PDU. */
   const [open, setOpen] = useState<number | null>(null)
+  /**
+   * The tab that panel starts on. Each request to open a board counts, so one for the Settings tab
+   * (#177) starts a panel already open over on it.
+   */
+  const [panelAt, setPanelAt] = useState<{ tab?: 'settings'; n: number }>({ n: 0 })
   const [adopting, setAdopting] = useState(false)
   /** The Firmware sheet (#173). */
   const [firmwareOpen, setFirmwareOpen] = useState(false)
@@ -72,10 +80,13 @@ export function Cockpit({
    * requests — and goes where main says (D6, `opens`): its panel while it is in your cockpit, else
    * the Adopt dialog on that NODE_ID. Read at the click, so it follows the latest push.
    */
-  const openBoard = useCallback((nodeId: number) => {
+  const openBoard = useCallback((nodeId: number, tab?: 'settings') => {
     const to = useNodesStore.getState().cockpit.opens[nodeId]
     setFirmwareOpen(false)
-    if (to === 'panel') return setOpen(nodeId)
+    if (to === 'panel') {
+      setPanelAt(({ n }) => ({ tab, n: n + 1 }))
+      return setOpen(nodeId)
+    }
     if (to !== 'adopt') return
     setOpen(null)
     setAdoptAt(nodeId)
@@ -90,12 +101,13 @@ export function Cockpit({
   }, [])
   /** A node another tab asked to open here (Connection's "›"). */
   const pendingOpen = useNav((s) => s.cockpitOpen)
+  const pendingTab = useNav((s) => s.cockpitOpenTab)
   const set = useNav((s) => s.set)
   useEffect(() => {
     if (pendingOpen === undefined) return
-    openBoard(pendingOpen)
-    set({ cockpitOpen: undefined })
-  }, [pendingOpen, set, openBoard])
+    openBoard(pendingOpen, pendingTab)
+    set({ cockpitOpen: undefined, cockpitOpenTab: undefined })
+  }, [pendingOpen, pendingTab, set, openBoard])
   /** The Overview's new-devices notice asked for the Adopt dialog. */
   const pendingAdopt = useNav((s) => s.cockpitAdopt)
   useEffect(() => {
@@ -120,7 +132,8 @@ export function Cockpit({
   /** A board's *Update to x* / *Retry the update* in its panel (#175): its sheet row's button. */
   const boardUpdate = (nodeId: number): BoardUpdateProps => ({
     release: snap.firmware.target,
-    onUpdate: (action) => onUpdate(String(nodeId), action)
+    onUpdate: (action) => onUpdate(String(nodeId), action),
+    onInstall: (version) => onInstall(nodeId, version)
   })
 
   const filter = (q: string, issues: boolean) => {
@@ -261,7 +274,8 @@ export function Cockpit({
       {openView &&
         (openView.entry.kind === 'pdu' ? (
           <PduPanel
-            key={openView.entry.nodeId}
+            key={`${openView.entry.nodeId}-${panelAt.n}`}
+            initialTab={panelAt.tab}
             view={openView}
             panel={snap.panels[openView.entry.nodeId]!}
             views={views}
@@ -273,7 +287,8 @@ export function Cockpit({
           />
         ) : (
           <NodePanel
-            key={openView.entry.nodeId}
+            key={`${openView.entry.nodeId}-${panelAt.n}`}
+            initialTab={panelAt.tab}
             view={openView}
             panel={snap.panels[openView.entry.nodeId]!}
             views={views}

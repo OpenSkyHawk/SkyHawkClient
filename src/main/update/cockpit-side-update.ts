@@ -114,7 +114,7 @@ export class CockpitSideUpdate implements UpdateFlow {
     this.to = open.to
     this.staging = !open.bundle
     this.timing = { ...TIMING, ...timing }
-    this.session = new UploaderRun(uploader, ports, this.timing, open.memory)
+    this.session = new UploaderRun(uploader, ports, this.timing, open.to, open.memory)
   }
 
   steps(): readonly UpdateStepKey[] {

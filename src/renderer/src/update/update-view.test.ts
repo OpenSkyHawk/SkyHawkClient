@@ -223,7 +223,34 @@ describe('update dialog words: a board (#175)', () => {
     })
     expect(v.startLabel).toBe('Retry the update')
     expect(updateView({ ...BOARD, fromState: 'wont-start' }).board.chip).toBe('WON’T START')
-    expect(updateView({ ...BOARD, mismatch: true }).board.chip).toBe('MAJOR MISMATCH')
+    expect(updateView({ ...BOARD, status: 'mismatch' }).board.chip).toBe('MAJOR MISMATCH')
+  })
+
+  it('a version picked by hand (#177): the board’s own chip, and never a retry', () => {
+    const picked = { ...BOARD, manual: true as const, to: '0.9.0' }
+    const v = updateView({ ...picked, status: 'ok' })
+    expect(v.board).toMatchObject({
+      sub: '1.0.0 → 0.9.0',
+      chip: 'UP TO DATE',
+      chipCls: 'vchip--ok'
+    })
+    expect(v.startLabel).toBe('Update to 0.9.0')
+    const held = updateView({ ...picked, from: undefined, fromState: 'needs-firmware' })
+    expect(held.board).toMatchObject({ sub: 'needs firmware → 0.9.0', chip: 'NEEDS FIRMWARE' })
+    expect(held.startLabel).toBe('Update to 0.9.0')
+  })
+
+  it('a failed write points a board at another version, the cockpit side at Retry', () => {
+    const text = (s: UpdateState) =>
+      updateView({
+        ...s,
+        phase: 'fail',
+        steps: steps(1),
+        failure: { kind: 'write-failed' },
+        after: 'erased'
+      }).fail!.text
+    expect(text(BOARD)).toMatch(/nothing is lost\. Retry, or install another version\.$/)
+    expect(text(COCKPIT)).toMatch(/nothing is lost\. Retry finishes it\.$/)
   })
 
   it('what the Gateway must update first, with the button that opens it', () => {
@@ -296,7 +323,7 @@ describe('update dialog words: a board (#175)', () => {
     )
     expect(fail({ kind: 'wont-start' }, 'erased').fail).toEqual({
       title: 'Won’t start',
-      text: 'the new firmware restarted 3 times without starting up properly, so its bootloader stopped starting it.'
+      text: 'the new firmware restarted 3 times without starting up properly, so its bootloader stopped starting it. Install another version — the earlier versions saved on this computer are listed in its Settings tab.'
     })
     expect(fail({ kind: 'no-response' }, 'refused')).toMatchObject({
       fail: { title: 'No response' },

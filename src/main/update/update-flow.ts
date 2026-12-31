@@ -37,7 +37,8 @@ export type RunResult =
 export type FlowView = Pick<
   UpdateState,
   | 'boardKind'
-  | 'mismatch'
+  | 'status'
+  | 'manual'
   | 'from'
   | 'fromState'
   | 'inDrive'

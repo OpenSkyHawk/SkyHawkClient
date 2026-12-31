@@ -21,7 +21,7 @@ import type {
   FirmwareStatus,
   NodeView
 } from '@shared/nodes'
-import type { ReleaseTarget } from '@shared/releases'
+import type { ReleaseTarget, SavedReleases } from '@shared/releases'
 import { reportedVersion } from '../../gateway'
 
 /** What the snapshot reads besides the node views and the link. */
@@ -46,6 +46,10 @@ export interface FirmwareInputs {
   boardUpdating?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
   flashing?: true
+  /** The saved releases a board can be set to by hand (#177). */
+  saved?: SavedReleases
+  /** The version each board won't start, by NODE_ID, where this client installed it last (#177). */
+  crashed?: Readonly<Record<number, string>>
 }
 
 const text = (v: FirmwareVersion): string => `${v.major}.${v.minor}.${v.patch}`
@@ -172,16 +176,32 @@ const isUsbBehind = (f: FirmwareInputs) =>
  * What the Gateway updates before any board (#175): the boards' updates go through its cockpit
  * side. Its USB side when that is behind too, since its newer firmware carries the cockpit side's;
  * `manual` when the cockpit side is behind with no bootloader. Undefined: current, or not known.
+ *
+ * `picked`: a version picked by hand (#177) doesn't need the Gateway on the latest release, so
+ * boards can follow a Gateway that was rolled back: only its cockpit side behind its own USB side
+ * counts, and never the USB side's update.
  */
 export function gatewayFirst(
   live: boolean,
   device: DeviceStatus,
-  f: FirmwareInputs
+  f: FirmwareInputs,
+  picked = false
 ): GatewayFirst | undefined {
   const fw = device.gateway?.firmware
   if (!live || !fw?.version || device.gateway?.cockpitSide) return undefined
   const version = text(fw.version)
   const bundled = f.bridge?.bundled
+  if (picked) {
+    // A USB side that carries no cockpit side (a dev build) leaves only the release to install
+    // from: behind both, or nothing here could bring it level.
+    const behindUsb = bundled
+      ? compareText(version, bundled) < 0
+      : !!f.usb &&
+        compareText(version, text(f.usb)) < 0 &&
+        againstRelease(version, f.release, { nodeId: 0 }) === 'update'
+    if (!behindUsb) return undefined
+    return fw.noBootloader ? 'manual' : 'cockpit'
+  }
   const behind = bundled
     ? isUsbBehind(f) || compareText(version, bundled) < 0
     : againstRelease(version, f.release, { nodeId: 0 }) === 'update'

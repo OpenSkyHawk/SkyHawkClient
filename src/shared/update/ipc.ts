@@ -5,6 +5,7 @@
 // words them, by key. #173 brought the Gateway's USB side, #187 its cockpit side, #175 the boards.
 //
 // Versions travel as `x.y.z` text, never as a release tag.
+import type { FirmwareStatus } from '../nodes/ipc'
 
 /**
  * What an update is for: the Gateway's USB side (#173), its cockpit side, node 0 (#187), or a board
@@ -179,8 +180,13 @@ export interface UpdateState {
   boardKind?: 'pdu' | 'panel'
   /** The version it reports now; absent when it reports none. */
   from?: string
-  /** A board on another major than the Gateway now (#175). */
-  mismatch?: true
+  /** A board's Firmware sheet status as the dialog opened (#177): the confirm step's chip. */
+  status?: FirmwareStatus
+  /**
+   * The version was picked in *Install version…* (#177), not the Firmware sheet's: `to` may be any
+   * saved release, and the update is no retry even where `fromState` is set.
+   */
+  manual?: true
   /**
    * The update is a retry, and the dialog shows the state in place of a version: the cockpit side
    * doesn't respond (#187), or a board its bootloader holds (#175: the row still carries the old
@@ -305,7 +311,10 @@ export const UPDATE_PUSH = {
 export const UPDATE_CTRL = {
   /** The dialog as main holds it: a reloaded renderer's pull. */
   updateGet: 'update:get',
-  /** Open the dialog's confirm step for a target (refused while another update runs). */
+  /**
+   * Open the dialog's confirm step for a target (refused while another update runs): at the release
+   * the Firmware sheet compares with, or for a board at a saved version picked by hand (#177).
+   */
   updateOpen: 'update:open',
   /** Tick or untick *I understand*. */
   updateAck: 'update:ack',

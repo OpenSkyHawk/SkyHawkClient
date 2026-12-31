@@ -16,7 +16,8 @@ export interface UpdateStoreState {
   update: UpdateState | null
   /** The updates this computer ran (#177). */
   history: UpdateHistory
-  openUpdate: (target: UpdateTargetRef) => void
+  /** `version`: one picked by hand for a board (#177), else the Firmware sheet's. */
+  openUpdate: (target: UpdateTargetRef, version?: string) => void
   ackUpdate: (on: boolean) => void
   startUpdate: () => void
   retryUpdate: () => void
@@ -34,7 +35,8 @@ export function bindUpdate(skyhawk: () => SkyhawkApi | undefined): void {
 export const useUpdateStore = create<UpdateStoreState>(() => ({
   update: null,
   history: UPDATE_HISTORY_EMPTY,
-  openUpdate: (target) => void api()?.updateOpen(target),
+  openUpdate: (target, version) =>
+    void (version === undefined ? api()?.updateOpen(target) : api()?.updateOpen(target, version)),
   ackUpdate: (on) => void api()?.updateAck(on),
   startUpdate: () => void api()?.updateStart(),
   retryUpdate: () => void api()?.updateRetry(),
