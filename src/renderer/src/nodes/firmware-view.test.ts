@@ -151,7 +151,7 @@ describe('a board its bootloader holds, in words (#175)', () => {
     const row = board({ status: 'needs-firmware', image: true, notReported: true })
     expect(
       boardFirmwareView({ installed: 'version not reported', hint: 'not this', row }).note
-    ).toBe('The last update didn’t finish. Update it again.')
+    ).toBe('Its bootloader is intact and waits for an image. Retry, or install another version.')
   })
 
   it('the board’s Firmware section: the chip beside the version, and the note only with an image', () => {
@@ -161,14 +161,12 @@ describe('a board its bootloader holds, in words (#175)', () => {
       chip: 'NEEDS FIRMWARE',
       chipCls: 'vchip--err',
       noBootloader: false,
-      note: 'The last update didn’t finish. Update it again.'
+      note: 'Its bootloader is intact and waits for an image. Retry, or install another version.'
     })
     expect(
       boardFirmwareView({ installed: '0.3.0', row: board({ status: 'wont-start', image: true }) })
         .note
-    ).toBe(
-      'Its firmware kept restarting, so the board stopped running it. Install a different version.'
-    )
+    ).toBe('Its bootloader is intact and waits for an image. Retry, or install another version.')
     const panel = board({ status: 'wont-start', kind: 'panel' })
     expect(boardFirmwareView({ installed: '0.3.0', row: panel })).toEqual({
       installed: '0.3.0',

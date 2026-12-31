@@ -4,7 +4,7 @@
 // path, its notes and footers; a board's, #175). Copy never names the transport.
 import { BOOT, UPL_PROTO } from '@shared/firmware'
 import { aboutSeconds } from '@shared/format'
-import { BOOT_CHIP, NO_BOOTLOADER } from '@shared/nodes'
+import { FIRMWARE_CHIP, NO_BOOTLOADER } from '@shared/nodes'
 import type {
   UpdateCalibration,
   UpdateCheck,
@@ -296,7 +296,7 @@ export function failView(
     case 'write-failed':
       return {
         title: 'Needs firmware',
-        text: `writing failed after ${RETRIES} automatic retries. Its bootloader is intact and waits for an image — nothing is lost. Retry finishes it.`,
+        text: `writing failed after ${RETRIES} automatic retries. Its bootloader is intact and waits for an image — nothing is lost. ${node ? 'Retry, or install another version.' : 'Retry finishes it.'}`,
         foot: left
       }
     case 'no-confirmation':
@@ -320,7 +320,7 @@ export function failView(
     case 'wont-start':
       return {
         title: 'Won’t start',
-        text: `the new firmware restarted ${BOOT.attemptLimit} times without starting up properly, so its bootloader stopped starting it.`,
+        text: `the new firmware restarted ${BOOT.attemptLimit} times without starting up properly, so its bootloader stopped starting it. Install another version — the earlier versions saved on this computer are listed in its Settings tab.`,
         foot: left
       }
     case 'interrupted':
@@ -422,24 +422,24 @@ function notesView(s: UpdateState, about: string): Titled[] {
   }
 }
 
-const FROM_STATE: Record<NonNullable<UpdateState['fromState']>, { text: string; chip: string }> = {
-  'not-responding': { text: 'not responding', chip: 'NOT RESPONDING' },
-  'needs-firmware': { text: 'needs firmware', chip: BOOT_CHIP['needs-firmware'] },
-  'wont-start': { text: 'won’t start', chip: BOOT_CHIP['wont-start'] }
+const FROM_STATE: Record<NonNullable<UpdateState['fromState']>, string> = {
+  'not-responding': 'not responding',
+  'needs-firmware': 'needs firmware',
+  'wont-start': 'won’t start'
 }
 
 /** What the board ran before the update: its version, or the state shown in place of one. */
 export function fromText(s: Pick<UpdateState, 'from' | 'fromState' | 'inDrive'>): string {
   if (s.inDrive) return 'in its update drive'
-  return s.fromState ? FROM_STATE[s.fromState].text : (s.from ?? 'version not reported')
+  return s.fromState ? FROM_STATE[s.fromState] : (s.from ?? 'version not reported')
 }
 
 /** The board's chip on the confirm step: its Firmware sheet row's. */
 function boardChip(s: UpdateState): { chip: string; chipCls: string } {
-  if (s.inDrive) return { chip: 'IN UPDATE DRIVE', chipCls: 'vchip--warn' }
-  if (s.fromState) return { chip: FROM_STATE[s.fromState].chip, chipCls: 'vchip--err' }
-  if (s.mismatch) return { chip: 'MAJOR MISMATCH', chipCls: 'vchip--warn' }
-  return { chip: 'UPDATE AVAILABLE', chipCls: 'vchip--upd' }
+  const status = s.inDrive ? 'in-drive' : (s.fromState ?? s.status ?? 'update')
+  // Nothing saved is the sheet's to compare with, yet a version was picked: as an update.
+  const { text, tone } = FIRMWARE_CHIP[status === 'no-release' ? 'update' : status]
+  return { chip: text, chipCls: `vchip--${tone}` }
 }
 
 /** The dialog in words. */
@@ -457,7 +457,10 @@ export interface UpdateView {
   checks: CheckView[]
   warns: Titled[]
   notes: Titled[]
-  /** The confirm button: *Retry the update* after one that didn't finish (`fromState`). */
+  /**
+   * The confirm button: *Retry the update* after one that didn't finish (`fromState`), unless its
+   * version was picked by hand (#177).
+   */
   startLabel: string
   /** Run: the line above the steps (#187), each step, and the bar. */
   runNote?: { cls: string; title: string; text: string }
@@ -509,7 +512,7 @@ export function updateView(s: UpdateState): UpdateView {
       ...(s.majors ? majorWarns(s.majors, s.name) : [])
     ],
     notes: notesView(s, about),
-    startLabel: s.fromState ? 'Retry the update' : `Update to ${s.to}`,
+    startLabel: s.fromState && !s.manual ? 'Retry the update' : `Update to ${s.to}`,
     ...(s.phase === 'run' && s.note && { runNote: noteView(s.note) }),
     steps: s.steps.map((st) => ({
       label: stepLabel(st.key, st.pct),

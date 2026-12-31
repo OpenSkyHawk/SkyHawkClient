@@ -37,7 +37,8 @@ export type RunResult =
 export type FlowView = Pick<
   UpdateState,
   | 'boardKind'
-  | 'mismatch'
+  | 'status'
+  | 'manual'
   | 'from'
   | 'fromState'
   | 'inDrive'
@@ -71,7 +72,8 @@ export interface UpdateFlow {
    * (`detach`).
    */
   detachable?(): boolean
-  detach?(): void
+  /** True when what it leaves running is its own flash, not one it waited for (#177). */
+  detach?(): boolean
   /** The dialog closed in `phase` (never while it runs): give back what the run held. */
   close(phase: Exclude<UpdateState['phase'], 'run'>): void
 }

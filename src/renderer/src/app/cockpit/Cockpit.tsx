@@ -24,6 +24,7 @@ export function Cockpit() {
         else if (row === 'cockpit') openUpdate({ kind: 'cockpit' })
         else openUpdate({ kind: 'node', nodeId: Number(row) })
       }}
+      onInstall={(nodeId, version) => openUpdate({ kind: 'node', nodeId }, version)}
     />
   )
 }

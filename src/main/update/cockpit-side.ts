@@ -34,6 +34,8 @@ export interface CockpitSideState {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
   flashing?: true
+  /** The version each board won't start, where this client installed it last (#177). */
+  crashed?: Record<number, string>
   /** Its silence is expected now (a flash runs, or it returns to its app): not news. */
   quiet: boolean
 }
@@ -69,8 +71,11 @@ export class CockpitSide {
   private settleTimer?: ReturnType<typeof setTimeout>
   /** The Gateway flashes something no run here follows: looked at again until it ends. */
   private elsewhere?: ReturnType<typeof setTimeout>
-  /** A run was closed with its flash running; until a read says it ended. */
-  private left = false
+  /**
+   * A run was closed with a flash running, until a read says it ended: `flash` is what it installs
+   * and where; absent for one nothing here started, which that run only waited for.
+   */
+  private left?: { flash?: { target: number; to: string } }
   private last = ''
   /** What the last attempt left on each target, until its row says it. */
   private readonly leftBehind: LeftBehinds
@@ -88,12 +93,18 @@ export class CockpitSide {
    */
   rosterCame(): boolean {
     const boards = this.deps.boards
-    return this.leftBehind.rowsCame((target, t) => {
-      if (!boards?.wholeRosterSince(t)) return false
-      if (target === UPL_TARGET.bridge) return true // it answered, so it runs
-      const row = boards.row(target)
-      return !!row?.present && !(row.bootState & NODE_BOOT_STATE.UPDATING)
-    })
+    const changed = this.leftBehind.rowsCame(
+      (target, t) => {
+        if (!boards?.wholeRosterSince(t)) return false
+        if (target === UPL_TARGET.bridge) return true // it answered, so it runs
+        const row = boards.row(target)
+        return !!row?.present && !(row.bootState & NODE_BOOT_STATE.UPDATING)
+      },
+      (target) =>
+        target === UPL_TARGET.bridge || boards?.row(target)?.bootState === NODE_BOOT_STATE.APP
+    )
+    if (changed) this.publish()
+    return changed
   }
 
   /** HELLO answered on a connect (the USB side's release), or didn't: read UPL_INFO after it. */
@@ -145,7 +156,7 @@ export class CockpitSide {
   private lookElsewhere(info: UplInfo | undefined, misses = 0): void {
     this.notElsewhere()
     const over = info ? info.state !== 'FLASHING' : !misses || misses >= ELSEWHERE_MISSES
-    if (over) this.left = false
+    if (over) this.left = undefined
     if (over || this.updating || this.board) return
     const n = this.connect
     this.elsewhere = setTimeout(() => {
@@ -162,10 +173,18 @@ export class CockpitSide {
 
   /**
    * A run closed while cut off, its flash left to the Gateway. With the link still up no connect
-   * will read the uploader again, so it is looked at from here.
+   * will read the uploader again, so it is looked at from here. `own`: the run had sent its own
+   * flash. One that only waited for an earlier flash leaves that one running: what it installs
+   * stays as it was known, or not known.
    */
-  leftRunning(): void {
-    this.left = true
+  leftRunning(own: boolean): void {
+    if (own) {
+      const flash = this.board
+        ? { target: this.board.nodeId, to: this.board.to }
+        : this.updating && { target: UPL_TARGET.bridge, to: this.updating.to }
+      this.left = { ...(flash && { flash }) }
+    }
+    this.left ??= {}
     this.updating = undefined
     this.board = undefined
     if (this.deps.linkUp()) this.lookElsewhere(undefined, 1)
@@ -222,11 +241,16 @@ export class CockpitSide {
 
   /**
    * A board's update for the dialog (#175), to the saved release: undefined unless its Firmware
-   * sheet row offers one.
+   * sheet row offers one. `picked`: `release` was picked by hand (#177), and its *Install version…*
+   * must offer it.
    */
-  boardFlow(nodeId: number, release: ReleaseTarget | undefined): BoardUpdate | undefined {
+  boardFlow(
+    nodeId: number,
+    release: ReleaseTarget | undefined,
+    picked = false
+  ): BoardUpdate | undefined {
     const boards = this.deps.boards
-    const row = boards?.board(nodeId)
+    const row = boards?.board(nodeId, picked ? release?.version : undefined)
     if (!boards || !row || !release?.hasImage({ nodeId })) return undefined
     const memory = this.leftBehind.memory(nodeId)
     const { known } = memory
@@ -245,7 +269,12 @@ export class CockpitSide {
         nodeId,
         board,
         release,
+        picked,
         memory,
+        leftFlash: () => {
+          const flash = this.left?.flash
+          return flash?.target === nodeId ? flash.to : undefined
+        },
         uploader: () => !!this.info,
         noUploader: () => this.info === null
       },
@@ -256,6 +285,8 @@ export class CockpitSide {
         this.board = on ? { nodeId, ...(from && { from }), to: release.version } : undefined
         if (on) this.quietOver()
         this.publish()
+        // What it runs now shows at once: its Settings tab may be opened next (#177).
+        if (!on) boards.askRoster()
       },
       this.deps.boardTiming
     )
@@ -308,12 +339,14 @@ export class CockpitSide {
 
   state(): CockpitSideState {
     const bundled = this.info?.bridgeFw
+    const crashed = this.leftBehind.crashed()
     return {
       uploader: !!this.info,
       ...(bundled && { bundled }),
       ...(this.updating && { updating: this.updating }),
       ...(this.board && { board: this.board }),
       ...(this.elsewhere && { flashing: true as const }),
+      ...(Object.keys(crashed).length && { crashed }),
       quiet: !!this.updating || !!this.board || !!this.settleTimer || !!this.elsewhere
     }
   }

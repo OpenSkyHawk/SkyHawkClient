@@ -41,6 +41,8 @@ export interface UpdateHostDeps {
   cockpitMajor(): number | undefined
   /** The release the Firmware sheet compares with (releases' `target()`). */
   release(): ReleaseTarget | undefined
+  /** One saved release, picked by hand (#177); undefined: not saved, or too new for this client. */
+  saved(version: string): ReleaseTarget | undefined
   /** Everything the USB side's update needs. */
   usb: UsbSidePorts
   /** Everything the cockpit side's needs (#187), and the boards' (#175); none: neither updates. */
@@ -278,12 +280,13 @@ export class UpdateHost {
   }
 
   /**
-   * Open the confirm step for `target` at the release the sheet compares with. Refused while an
-   * update runs, or with no saved release to install.
+   * Open the confirm step for `target` at the release the sheet compares with, or a board's at a
+   * saved version picked by hand (#177). Refused while an update runs, or with no saved release to
+   * install.
    */
-  openUpdate(target: UpdateTargetRef): void {
+  openUpdate(target: UpdateTargetRef, picked?: string): void {
     if (this.open?.phase === 'run') return
-    const flow = this.flowFor(target)
+    const flow = picked === undefined ? this.flowFor(target) : this.pickedFlow(target, picked)
     if (!flow) return
     this.open = {
       flow,
@@ -299,6 +302,11 @@ export class UpdateHost {
     void flow.prepare?.().then(() => {
       if (this.open === opened && opened.phase === 'confirm') this.push()
     })
+  }
+
+  private pickedFlow(target: UpdateTargetRef, version: string): UpdateFlow | undefined {
+    if (target.kind !== 'node') return undefined
+    return this.cockpit?.boardFlow(target.nodeId, this.deps.saved(version), true)
   }
 
   private flowFor(target: UpdateTargetRef): UpdateFlow | undefined {
@@ -366,9 +374,9 @@ export class UpdateHost {
     if (o.phase === 'run') {
       if (!o.flow.detachable?.()) return
       this.record({ kind: 'not-seen' })
-      o.flow.detach?.()
+      const own = o.flow.detach?.() ?? false
       this.open = undefined
-      this.cockpit?.leftRunning()
+      this.cockpit?.leftRunning(own)
       this.watchDrives()
       this.push()
       return

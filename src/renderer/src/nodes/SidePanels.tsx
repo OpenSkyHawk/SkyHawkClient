@@ -8,6 +8,7 @@ import {
   type FaultBox,
   type FedBoard,
   type FirmwareRow,
+  type ManualInstall,
   type NodeMappingResult,
   type NodeModelEntry,
   type NodeRegistryInfo,
@@ -18,7 +19,7 @@ import { Chevron, Sheet, useNow } from '../app/kit'
 import { useNodesStore } from './store'
 import { mappingPatch, reportAge, zoneOptions } from './panel-view'
 import { Dot } from './Dot'
-import { boardFirmwareView } from './firmware-view'
+import { boardFirmwareView, manualInstallView } from './firmware-view'
 
 function Fault({ box }: { box: FaultBox }) {
   return (
@@ -50,9 +51,15 @@ export interface BoardUpdateProps {
   /** The release the Firmware sheet compares with; absent with none saved. */
   release?: string
   onUpdate: (action: NonNullable<FirmwareRow['action']>) => void
+  /** A version picked in *Install version…* (#177): opens the dialog for it. */
+  onInstall: (version: string) => void
 }
 
-function Firmware({ fw, release, onUpdate }: { fw: BoardPanel['firmware'] } & BoardUpdateProps) {
+function Firmware({
+  fw,
+  release,
+  onUpdate
+}: { fw: BoardPanel['firmware'] } & Omit<BoardUpdateProps, 'onInstall'>) {
   const v = boardFirmwareView(fw, release)
   return (
     <div className="sh__sec">
@@ -85,6 +92,61 @@ function Firmware({ fw, release, onUpdate }: { fw: BoardPanel['firmware'] } & Bo
       {v.note && <div className="hint sh__hint">{v.note}</div>}
     </div>
   )
+}
+
+/**
+ * The Settings tab's manual install (#177): a saved version to install over what the board runs,
+ * why it can't be now, and under it the board's update history. A pick opens the update dialog at
+ * once, so the list always shows *Install version…*.
+ */
+function ManualInstallSection(props: {
+  manual: ManualInstall
+  onInstall: (version: string) => void
+  history?: ReactNode
+}) {
+  const v = manualInstallView(props.manual)
+  return (
+    <div className="sh__sec">
+      <div className="section-h">Firmware · manual install</div>
+      <div className="fw__alt" style={{ marginTop: 8 }}>
+        <select
+          className="input"
+          aria-label="Install version"
+          value=""
+          disabled={v.disabled}
+          onChange={(ev) => ev.target.value && props.onInstall(ev.target.value)}
+        >
+          <option value="">Install version…</option>
+          {v.options.map((o) => (
+            <option key={o.version} value={o.version} disabled={o.disabled}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      {v.why && <div className="hint">{v.why}</div>}
+      <div className="hint">
+        Installs over what the board runs now: go back to an earlier release.
+      </div>
+      {props.history}
+    </div>
+  )
+}
+
+/** One request to open a board's panel: a new object each time, and the tab it asks for (#177). */
+export interface PanelOpening {
+  tab?: 'settings'
+}
+
+/** The panel's tab: Status first, and Settings whenever a request asks for it, the open panel kept. */
+function usePanelTab<T extends string>(opening: PanelOpening) {
+  const [tab, setTab] = useState<T | 'status' | 'settings'>(opening.tab ?? 'status')
+  const [seen, setSeen] = useState(opening)
+  if (seen !== opening) {
+    setSeen(opening)
+    if (opening.tab) setTab(opening.tab)
+  }
+  return [tab, setTab] as const
 }
 
 /** Runs one mapping invoke: closes the panel on success, keeps the error to show inline. */
@@ -331,15 +393,17 @@ export function NodePanel(props: {
   zones: ZoneChoices
   live: boolean
   update: BoardUpdateProps
-  /** Its update history (#177), for the Settings tab; a board with no bootloader has none. */
+  /** Its update history (#177), under the Settings tab's manual install. */
   history?: ReactNode
+  /** The request it opened on, or the last since: the tab to show (#177). */
+  opening: PanelOpening
   /** Open another board (Powered by), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
 }) {
   const { view: v, views, panel, zones } = props
   const e = v.entry
-  const [tab, setTab] = useState<'status' | 'settings'>('status')
+  const [tab, setTab] = usePanelTab<'status' | 'settings'>(props.opening)
   // Its power zone as main resolved it (D7): an active one is a PDU on the plan, opened from here.
   const zone = panel.zone ?? { status: 'none' }
   const pdu =
@@ -456,7 +520,13 @@ export function NodePanel(props: {
               the plan; picking a console clears it, so you pick its PDU.
             </div>
           </div>
-          {!panel.firmware.noBootloader && props.history}
+          {panel.firmware.manual && (
+            <ManualInstallSection
+              manual={panel.firmware.manual}
+              onInstall={props.update.onInstall}
+              history={props.history}
+            />
+          )}
           <BoardFooter e={e} actions={panel.actions} call={call} onSave={save} />
         </>
       )}
@@ -473,15 +543,17 @@ export function PduPanel(props: {
   views: NodeView[]
   live: boolean
   update: BoardUpdateProps
-  /** Its update history (#177), for the Settings tab; a board with no bootloader has none. */
+  /** Its update history (#177), under the Settings tab's manual install. */
   history?: ReactNode
+  /** The request it opened on, or the last since: the tab to show (#177). */
+  opening: PanelOpening
   /** Open another board (Feeds), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
 }) {
   const { view: v, views, panel } = props
   const e = v.entry
-  const [tab, setTab] = useState<'status' | 'feeds' | 'settings'>('status')
+  const [tab, setTab] = usePanelTab<'status' | 'feeds' | 'settings'>(props.opening)
   const [name, setName] = useState(e.name)
   const [con, setCon] = useState(e.console ?? '')
   const call = useMappingCall(props.onClose)
@@ -612,7 +684,13 @@ export function PduPanel(props: {
               it powers, with it on the plan.
             </div>
           </div>
-          {!panel.firmware.noBootloader && props.history}
+          {panel.firmware.manual && (
+            <ManualInstallSection
+              manual={panel.firmware.manual}
+              onInstall={props.update.onInstall}
+              history={props.history}
+            />
+          )}
           <BoardFooter e={e} actions={panel.actions} call={call} onSave={save} />
         </>
       )}

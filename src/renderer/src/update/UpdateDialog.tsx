@@ -7,7 +7,8 @@ import { updateView } from './update-view'
 /**
  * The firmware update dialog (#173; shared by the cockpit side, #187, and the boards, #175): confirm, run, failure,
  * result. Main runs the update and pushes each state (`update:state`); this only words it. The
- * app hands in what other topics do: *Stop relay* (dcs) and *Check for updates* (releases).
+ * app hands in what other topics do: *Stop relay* (dcs), *Check for updates* (releases) and a
+ * board's Settings tab, for *Install another version…* (nodes, #177).
  * *Update the USB side first* (#187), and before a board *Update the Gateway* or *Update cockpit
  * side* (#175), open this topic's own updates.
  */
@@ -21,12 +22,15 @@ interface DialogProps {
   onCheckReleases: () => void
   /** A release check is running: *Check for updates* reads *Checking…*. */
   checkingReleases: boolean
+  /** *Install another version…* after a board's failure (#177): its Settings tab. */
+  onInstallAnother: (nodeId: number) => void
 }
 
 function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
   const { ackUpdate, startUpdate, retryUpdate, closeUpdate, openUpdate } = useUpdateStore.getState()
   const ref = useRef<HTMLElement>(null)
   const v = updateView(s)
+  const { target } = s
   // Esc and the scrim close it, except while it runs (main refuses then too).
   useModalFocus(ref, () => {
     if (v.canClose) closeUpdate()
@@ -219,6 +223,17 @@ function UpdateBox({ s, ...props }: DialogProps & { s: UpdateState }) {
               <button className="toolbtn" onClick={closeUpdate}>
                 Close
               </button>
+              {target.kind === 'node' && (
+                <button
+                  className="toolbtn"
+                  onClick={() => {
+                    closeUpdate()
+                    props.onInstallAnother(target.nodeId)
+                  }}
+                >
+                  Install another version…
+                </button>
+              )}
               <button className="browse" onClick={retryUpdate}>
                 Retry
               </button>

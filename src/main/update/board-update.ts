@@ -8,9 +8,14 @@
 // warning, and the results that can be false. The Gateway confirms a board from its restart alone,
 // so a slow start reads TIMEOUT and a late row VERSION_MISMATCH while the new firmware runs; and a
 // USB side that lost power lost the result. Each of those is judged from the board's own row in the
-// first whole roster asked for after it — with a limit, so a run always ends.
+// first whole roster asked for after it — with a limit, so a run always ends. Where the row named
+// this version before the run, naming it afterwards proves nothing (#177, `installed`).
+//
+// A version picked by hand (#177) is the same update, to that saved release: only the Gateway's
+// checks differ (`picked`).
 import type { LogEventInput } from '@shared/events'
 import { BOOT_STATE, NODE_BOOT_STATE, NODE_KINDS, UPL_PROTO, UPL_TARGET } from '@shared/firmware'
+import type { FirmwareStatus } from '@shared/nodes'
 import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCheck, UpdateMajors, UpdateState, UpdateStepKey } from '@shared/update'
 import { parseIdentity } from './firmware-image'
@@ -33,8 +38,8 @@ export interface UpdatableBoard {
   version?: string
   /** Its bootloader holds it: the update is a retry. */
   boot?: 'needs-firmware' | 'wont-start'
-  /** It runs another major than the Gateway. */
-  mismatch?: true
+  /** Its Firmware sheet status; absent when its row is from before the last attempt. */
+  status?: FirmwareStatus
 }
 
 /** A board's row on the bus now. */
@@ -52,8 +57,11 @@ export interface BoardPorts {
     version: string,
     nodeId: number
   ): Promise<{ ok: true; bytes: Uint8Array; name: string } | { ok: false; message: string }>
-  /** The board, while its Firmware sheet row offers an update; else undefined. */
-  board(nodeId: number): UpdatableBoard | undefined
+  /**
+   * The board, while its Firmware sheet row offers an update, or its *Install version…* the version
+   * `picked` (#177); else undefined.
+   */
+  board(nodeId: number, picked?: string): UpdatableBoard | undefined
   /** Its row now; undefined with none since the port opened. */
   row(nodeId: number): BoardRowNow | undefined
   /** A whole roster has come in answer to a request sent at `t` or later. */
@@ -62,9 +70,10 @@ export interface BoardPorts {
   askRoster(): void
   /**
    * What the Gateway must update before a board: its cockpit side (`manual`: it has no bootloader,
-   * so only a programmer can), or the USB side carrying it.
+   * so only a programmer can), or the USB side carrying it. `picked`: for a version picked by hand,
+   * which doesn't need the Gateway on the latest release (#177).
    */
-  gatewayFirst(): 'cockpit' | 'usb' | 'manual' | undefined
+  gatewayFirst(picked: boolean): 'cockpit' | 'usb' | 'manual' | undefined
   /** The Gateway's major, from its cockpit side's row. */
   gatewayMajor(): number | undefined
   /** The other boards on the bus on another major than the Gateway. */
@@ -97,6 +106,10 @@ export interface BoardOpen {
   nodeId: number
   board: UpdatableBoard
   release: ReleaseTarget
+  /** The version was picked by hand (#177). */
+  picked: boolean
+  /** The version a run closed while cut off was installing on it, its flash still running (#177). */
+  leftFlash: () => string | undefined
   /** What the last attempt left on it (CockpitSide owns it); `board` already says so. */
   memory: LeftMemory
   /** The USB side answered UPL_INFO this connect. */
@@ -120,6 +133,12 @@ export class BoardUpdate implements UpdateFlow {
   /** The saved image, read and checked once: its bytes and identity, or why not. */
   private image?: ReadImage
   private readonly session: UploaderRun
+  /** It ran another version than `to` before this dialog wrote anything. */
+  private ranOther: boolean
+  /** It held no app as this attempt began (*needs firmware*). */
+  private noApp = false
+  /** This attempt's image is known to have gone in: past the erase, or as its result says. */
+  private written = false
 
   constructor(
     private readonly open: BoardOpen,
@@ -135,8 +154,16 @@ export class BoardUpdate implements UpdateFlow {
     this.name = open.board.name
     this.to = open.release.version
     this.timing = { ...TIMING, ...timing }
-    this.session = new UploaderRun(uploader, ports, this.timing, open.memory)
+    this.session = new UploaderRun(uploader, ports, this.timing, this.to, open.memory)
     if (open.board.boot) this.session.left = 'erased'
+    const runs = open.memory.known?.runs
+    const row = boards.row(open.nodeId)
+    const before = runs ?? row?.version
+    // One that won't start holds an app, and its row can't say of which version.
+    const wontStart =
+      open.board.boot === 'wont-start' ||
+      (!runs && ((row?.bootState ?? 0) & ~NODE_BOOT_STATE.UPDATING) === BOOT_STATE.APP_UNSTABLE)
+    this.ranOther = !wontStart && before !== undefined && before !== this.to
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -155,7 +182,7 @@ export class BoardUpdate implements UpdateFlow {
   checks(): UpdateCheck[] {
     const { release } = this.open
     const img = this.image?.ok ? this.image.id : undefined
-    const first = this.boards.gatewayFirst()
+    const first = this.boards.gatewayFirst(this.open.picked)
     return [
       { kind: 'link', ok: this.ports.linkUp() },
       { kind: 'uploader', ok: this.open.uploader() },
@@ -194,7 +221,8 @@ export class BoardUpdate implements UpdateFlow {
     return {
       ...(board.kind && { boardKind: board.kind }),
       ...from,
-      ...(board.mismatch && { mismatch: true as const }),
+      ...(board.status && { status: board.status }),
+      ...(this.open.picked && { manual: true as const }),
       ...(img && { sizeKb: Math.ceil(img.imageLength / 1024) }),
       ...(majors && { majors })
     }
@@ -204,8 +232,8 @@ export class BoardUpdate implements UpdateFlow {
     return this.session.detachable()
   }
 
-  detach(): void {
-    this.session.detach()
+  detach(): boolean {
+    return this.session.detach()
   }
 
   /** The dialog closed after a result or a failure: drop what is staged (`BUSY` while flashing). */
@@ -222,10 +250,11 @@ export class BoardUpdate implements UpdateFlow {
     if (state === BOOT_STATE.APP_INVALID || state === BOOT_STATE.APP_UNSTABLE) {
       this.session.left = 'erased'
     }
+    this.noApp = state === BOOT_STATE.APP_INVALID && !this.open.memory.known?.runs
+    this.written = false
     try {
-      return this.session.leaves(
-        await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
-      )
+      const r = await this.attempt(report).catch(() => failed({ kind: 'no-answer' }, 0))
+      return this.session.leaves(r, this.written)
     } finally {
       this.running(false)
     }
@@ -265,12 +294,30 @@ export class BoardUpdate implements UpdateFlow {
   private async attempt(report: StepReport): Promise<RunResult> {
     let info = await this.uploader.info()
     if (!info) return this.session.silent(this.open.noUploader())
-    const watch = new FlashWatch(this, report, this.nodeId)
+    let watch = new FlashWatch(this, report, this.nodeId)
     // A flash already runs: this board's, left when the client was cut off, is joined; another
-    // target's is waited out. Neither can be aborted (BUSY).
+    // target's is waited out, and so is this board's when it installs another version (#177).
+    // None can be aborted (BUSY).
     if (info.state === 'FLASHING') {
+      const running = this.open.leftFlash()
+      const other = running !== undefined && running !== this.to
+      // Another version's progress isn't this run's: only its notes show.
+      if (other) watch = new FlashWatch(this, { ...report, step() {}, pct() {} }, this.nodeId)
       const joined = await this.session.join(this.nodeId, watch, report)
-      if (joined) return this.conclude(joined, watch)
+      if (joined) {
+        const ok = 'outcome' in joined && joined.outcome.result === 'OK'
+        if ('left' in joined || this.isOk(joined) || (running === this.to && !ok)) {
+          return this.conclude(joined, watch)
+        }
+        // Another version's, or one nothing here knows (started before the client was) that didn't
+        // end on this one: its result isn't this run's.
+        this.session.waitedOut(joined)
+        this.ours = false
+        this.noApp = this.session.left === 'erased' && (this.noApp || watch.oldAppGone)
+        if (ok) this.ranOther = true
+        report.note?.(undefined)
+        watch = new FlashWatch(this, report, this.nodeId)
+      }
       info = await this.uploader.info()
       if (!info) return failed({ kind: 'no-answer' }, 0)
     }
@@ -290,6 +337,11 @@ export class BoardUpdate implements UpdateFlow {
         : failed({ kind: 'no-answer' }, STEPS.indexOf('boot'))
     }
     return this.conclude(await this.session.settle(end, watch, report), watch)
+  }
+
+  /** The flash joined ended well, on this run's version. */
+  private isOk(s: Settled): boolean {
+    return 'outcome' in s && s.outcome.result === 'OK' && s.outcome.fw === this.to
   }
 
   /** Stage the board's image; a failure as the run's result, or undefined once it is staged. */
@@ -315,6 +367,7 @@ export class BoardUpdate implements UpdateFlow {
 
   /** What the flash's end means for this board. */
   private async conclude(r: Settled, watch: FlashWatch): Promise<RunResult> {
+    this.written = watch.oldAppGone
     // Closed meanwhile: the Gateway finishes on its own; nobody reads this result.
     if ('left' in r) return failed({ kind: 'no-answer' }, watch.furthest)
     if ('powerCycled' in r) {
@@ -324,9 +377,27 @@ export class BoardUpdate implements UpdateFlow {
     // This flash was never seen to start: the result kept may be an earlier one, this board's too.
     if (!watch.started) return this.judge('unseen', watch)
     if (r.outcome.target !== this.nodeId) return this.judge('lost', watch)
-    if (r.outcome.result === 'TIMEOUT') return this.judge('timeout', watch)
-    if (r.outcome.result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
+    // Each of these comes only once the board has taken the whole image.
+    const { result } = r.outcome
+    if (result === 'OK' || result === 'TIMEOUT' || result === 'VERSION_MISMATCH') {
+      this.written = true
+    }
+    if (result === 'TIMEOUT') return this.judge('timeout', watch)
+    if (result === 'VERSION_MISMATCH') return this.judge('mismatch', watch)
     return this.session.outcome(r.outcome, watch, this)
+  }
+
+  /**
+   * Its fresh row says an app of this version runs: this update put it there. The version alone
+   * doesn't say so where the row named it before too (a board that needs firmware, or won't start,
+   * keeps the version it last reported; the same version can be installed over itself). What does:
+   *   - it ran another version before this dialog;
+   *   - it held no app as this attempt began, and one runs now. Not so for one that won't start:
+   *     it holds one, which may be what runs now;
+   *   - this attempt's image went in (`written`).
+   */
+  private installed(): boolean {
+    return this.ranOther || this.noApp || this.written
   }
 
   /**
@@ -348,9 +419,17 @@ export class BoardUpdate implements UpdateFlow {
       if (!row?.present) continue
       const state = row.bootState & ~NODE_BOOT_STATE.UPDATING
       const app = state === NODE_BOOT_STATE.APP
-      if (app && row.version === this.to) return { ok: true, reports: this.to }
+      if (app && row.version === this.to) {
+        if (this.installed()) return { ok: true, reports: this.to }
+        break
+      }
       if (row.bootState & NODE_BOOT_STATE.UPDATING) continue
-      if (state === BOOT_STATE.APP_UNSTABLE) return failed({ kind: 'wont-start' }, at, 'erased')
+      if (state === BOOT_STATE.APP_UNSTABLE) {
+        // Something it holds won't start: this run's image only where that is known to have gone in.
+        if (this.noApp) this.written = true
+        if (this.written) return failed({ kind: 'wont-start' }, at, 'erased')
+        break
+      }
       if (state === BOOT_STATE.APP_INVALID) {
         const lost = why === 'lost' && { lost: true as const }
         return failed({ kind: 'needs-firmware', ...lost }, at, 'erased')

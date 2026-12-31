@@ -124,8 +124,8 @@ const api: SkyhawkApi = {
   checkReleases: () => ipcRenderer.invoke(CTRL.releasesCheck) as Promise<void>,
   clearReleases: () => ipcRenderer.invoke(CTRL.releasesClear) as Promise<void>,
   getUpdate: () => ipcRenderer.invoke(CTRL.updateGet) as Promise<UpdateState | null>,
-  updateOpen: (target: UpdateTargetRef) =>
-    ipcRenderer.invoke(CTRL.updateOpen, target) as Promise<void>,
+  updateOpen: (target: UpdateTargetRef, version?: string) =>
+    ipcRenderer.invoke(CTRL.updateOpen, target, version) as Promise<void>,
   updateAck: (on: boolean) => ipcRenderer.invoke(CTRL.updateAck, on) as Promise<void>,
   updateStart: () => ipcRenderer.invoke(CTRL.updateStart) as Promise<void>,
   updateRetry: () => ipcRenderer.invoke(CTRL.updateRetry) as Promise<void>,

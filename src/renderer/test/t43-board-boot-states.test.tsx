@@ -66,7 +66,9 @@ describe('T43 a board its bootloader holds (#175)', () => {
       'Installedversion not reportedNEEDS FIRMWARE'
     )
     expect(
-      within(sheet).getByText('The last update didn’t finish. Update it again.')
+      within(sheet).getByText(
+        'Its bootloader is intact and waits for an image. Retry, or install another version.'
+      )
     ).toBeInTheDocument()
     expect(within(sheet).queryByText(/reported its firmware version/)).toBeNull()
   })

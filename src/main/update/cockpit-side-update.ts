@@ -114,7 +114,7 @@ export class CockpitSideUpdate implements UpdateFlow {
     this.to = open.to
     this.staging = !open.bundle
     this.timing = { ...TIMING, ...timing }
-    this.session = new UploaderRun(uploader, ports, this.timing, open.memory)
+    this.session = new UploaderRun(uploader, ports, this.timing, open.to, open.memory)
   }
 
   steps(): readonly UpdateStepKey[] {
@@ -189,8 +189,8 @@ export class CockpitSideUpdate implements UpdateFlow {
   }
 
   /** Close while cut off: stop waiting; the cockpit's pause and the roster hold end with the run. */
-  detach(): void {
-    this.session.detach()
+  detach(): boolean {
+    return this.session.detach()
   }
 
   /** The dialog closed after a result or a failure: drop what is staged (`BUSY` while flashing). */

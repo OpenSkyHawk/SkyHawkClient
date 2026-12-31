@@ -1,14 +1,17 @@
 // The Firmware button, sheet rows and Overview banner in words (#173), pure: main decides every
 // row's status, the count and what can update (`cockpit:snapshot` firmware, overview.firmware);
 // this only words them, as the design's `fwInfo` table draws them (CockpitMap.dc.html:837-850).
+import { dayMonth } from '@shared/format'
 import {
-  BOOT_CHIP,
+  FIRMWARE_CHIP,
   NO_BOOTLOADER,
   type BoardPanel,
   type FirmwareBanner,
   type FirmwareRow,
   type FirmwareSheet,
-  type FirmwareStatus
+  type FirmwareStatus,
+  type InstallBlock,
+  type ManualInstall
 } from '@shared/nodes'
 
 /** One row as drawn: its dot, chip and the line beside the chip. */
@@ -36,21 +39,30 @@ export interface FirmwareRowView {
   action?: 'update' | 'retry' | 'usb-first'
 }
 
-const CHIP: Record<Exclude<FirmwareStatus, 'no-release'>, [string, string, string, string]> = {
-  updating: ['UPDATING', 'vchip--upd', 'on', '↻'],
-  paused: ['PAUSED', 'vchip--mute', '', ''],
-  'not-responding': ['NOT RESPONDING', 'vchip--err', 'off', '✕'],
-  'in-drive': ['IN UPDATE DRIVE', 'vchip--warn', 'warn', '!'],
-  off: ['OFFLINE', 'vchip--mute', 'off', '✕'],
-  'needs-firmware': [BOOT_CHIP['needs-firmware'], 'vchip--err', 'off', '✕'],
-  'wont-start': [BOOT_CHIP['wont-start'], 'vchip--err', 'off', '✕'],
-  'not-reported': ['NOT REPORTED', 'vchip--mute', '', ''],
-  manual: ['MANUAL UPDATE ONLY', 'vchip--warn', 'warn', '!'],
-  mismatch: ['MAJOR MISMATCH', 'vchip--warn', 'warn', '!'],
-  custom: ['CUSTOM FIRMWARE', 'vchip--mute', '', ''],
-  update: ['UPDATE AVAILABLE', 'vchip--upd', 'new', '↑'],
-  newer: ['NEWER THAN RELEASE', 'vchip--mute', '', ''],
-  ok: ['UP TO DATE', 'vchip--ok', 'on', '']
+/** Each status's dot and its symbol; its chip is shared (FIRMWARE_CHIP). */
+const DOT: Record<Exclude<FirmwareStatus, 'no-release'>, [string, string]> = {
+  updating: ['on', '↻'],
+  paused: ['', ''],
+  'not-responding': ['off', '✕'],
+  'in-drive': ['warn', '!'],
+  off: ['off', '✕'],
+  'needs-firmware': ['off', '✕'],
+  'wont-start': ['off', '✕'],
+  'not-reported': ['', ''],
+  manual: ['warn', '!'],
+  mismatch: ['warn', '!'],
+  custom: ['', ''],
+  update: ['new', '↑'],
+  newer: ['', ''],
+  ok: ['on', '']
+}
+
+function chipView(status: Exclude<FirmwareStatus, 'no-release'>): {
+  chip: string
+  chipCls: string
+} {
+  const { text, tone } = FIRMWARE_CHIP[status]
+  return { chip: text, chipCls: `vchip--${tone}` }
 }
 
 function sub(r: FirmwareRow, target: string | undefined): string {
@@ -108,8 +120,8 @@ export function firmwareRowView(r: FirmwareRow, target: string | undefined): Fir
   }
   if (r.status === 'no-release')
     return { key: r.key, name, dot: '', sym: '', sub: sub(r, target), ...opens }
-  const [chip, chipCls, dot, sym] = CHIP[r.status]
-  return { key: r.key, name, dot, sym, chip, chipCls, sub: sub(r, target), ...opens }
+  const [dot, sym] = DOT[r.status]
+  return { key: r.key, name, dot, sym, ...chipView(r.status), sub: sub(r, target), ...opens }
 }
 
 /** A board's Status › Firmware section as drawn (CM:340-345): its chip, the boxes and the note. */
@@ -136,10 +148,9 @@ function boardNote(r: FirmwareRow): string | undefined {
       return 'Paused while the Gateway’s cockpit side updates.'
     // With no image in the release, the chip alone (#177 adds From file…).
     case 'needs-firmware':
-      return r.image ? 'The last update didn’t finish. Update it again.' : undefined
     case 'wont-start':
       return r.image
-        ? 'Its firmware kept restarting, so the board stopped running it. Install a different version.'
+        ? 'Its bootloader is intact and waits for an image. Retry, or install another version.'
         : undefined
     default:
       return undefined
@@ -149,17 +160,18 @@ function boardNote(r: FirmwareRow): string | undefined {
 /** `target`: the release the sheet compares with, for the button. */
 export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): BoardFirmwareView {
   const r = fw.row
-  const quiet =
+  const chip =
     !r ||
     r.status === 'no-release' ||
     r.status === 'not-reported' ||
     (r.status === 'off' && !r.version)
-  const [chip, chipCls] = quiet ? [] : CHIP[r.status as Exclude<FirmwareStatus, 'no-release'>]
+      ? undefined
+      : chipView(r.status)
   // The row's note first: a board its bootloader holds says why it reads 0.0.0 (main sends no hint).
   const note = (r && boardNote(r)) ?? fw.hint
   return {
     installed: fw.installed,
-    ...(chip && { chip, chipCls }),
+    ...chip,
     noBootloader: !!fw.noBootloader,
     ...(r?.action && {
       button: {
@@ -168,6 +180,42 @@ export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): 
       }
     }),
     ...(note && { note })
+  }
+}
+
+const BLOCKED: Record<InstallBlock, string> = {
+  link: 'The Gateway isn’t connected — connect it first.',
+  'cockpit-silent': 'The cockpit side doesn’t respond — retry the update first.',
+  offline: 'Offline — you can install once it reports again.',
+  'not-reported': 'It hasn’t reported its firmware version yet, so nothing can be installed.',
+  updating: 'An update is running — wait for it to finish.',
+  // #177 adds *From file…*, the way out for a board no release has an image for.
+  'no-image': 'No saved firmware has an image for this board.',
+  'only-installed': 'No other version is saved on this computer.'
+}
+
+/** A board's Settings › Firmware · manual install as drawn (#177). */
+export interface ManualInstallView {
+  options: { version: string; label: string; disabled: boolean }[]
+  disabled: boolean
+  /** Why it is disabled. */
+  why?: string
+}
+
+export function manualInstallView(m: ManualInstall): ManualInstallView {
+  return {
+    options: m.versions.map((c) => ({
+      version: c.version,
+      label: [
+        c.version,
+        ...(c.date !== undefined ? [dayMonth(c.date)] : []),
+        ...(c.latest ? ['latest'] : []),
+        ...(c.tooNew ? ['needs a newer client'] : [])
+      ].join(' · '),
+      disabled: !!c.tooNew
+    })),
+    disabled: !!m.blocked,
+    ...(m.blocked && { why: BLOCKED[m.blocked] })
   }
 }
 

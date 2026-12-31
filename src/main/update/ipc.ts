@@ -12,7 +12,12 @@ export interface UpdateIpcDeps {
 export function registerUpdateIpc(ipc: IpcRegistrar, deps: UpdateIpcDeps): void {
   const { update } = deps
   ipc.handle(UPDATE_CTRL.updateGet, () => update.state())
-  ipc.handle(UPDATE_CTRL.updateOpen, (_e, target) => update.openUpdate(target as UpdateTargetRef))
+  ipc.handle(UPDATE_CTRL.updateOpen, (_e, target, version) =>
+    update.openUpdate(
+      target as UpdateTargetRef,
+      version === undefined ? undefined : String(version)
+    )
+  )
   ipc.handle(UPDATE_CTRL.updateAck, (_e, on) => update.ack(on === true))
   // Main pushes `update:state` as the run goes; the answer is only that it has ended.
   ipc.handle(UPDATE_CTRL.updateStart, () => update.start())

@@ -31,7 +31,9 @@ interface Row {
 }
 
 /** A launch of the releases service over `dir` (a fresh <userData> unless given). */
-function launch(opts: { github?: FakeGitHub; dir?: string; fs?: CacheFs } = {}) {
+function launch(
+  opts: { github?: FakeGitHub; dir?: string; fs?: CacheFs; supportedMajor?: number } = {}
+) {
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), 'skyhawk-releases-'))
   if (!opts.dir) dirs.push(dir)
   const github = opts.github ?? new FakeGitHub()
@@ -47,7 +49,7 @@ function launch(opts: { github?: FakeGitHub; dir?: string; fs?: CacheFs } = {}) 
       warn: (tag, message) => void rows.push({ severity: 'warn', tag, message }),
       forget: () => {}
     },
-    newerThanClient: (v) => v.major > 1,
+    newerThanClient: (v) => v.major > (opts.supportedMajor ?? 1),
     log: () => {},
     fs: opts.fs
   })
@@ -723,6 +725,67 @@ describe('retention and Clear', () => {
     await again.releases.open(false)
     expect(again.releases.cachedVersions()).toEqual(list)
     expect(again.releases.state().cachedBytes).toBe(list[0].bytes + list[1].bytes)
+  })
+})
+
+describe('what a manual install can pick from (#177)', () => {
+  const versions = (app: ReturnType<typeof launch>) => app.releases.installable().versions
+
+  it('version.list: the saved ones, newest first, dated, the sheet’s own marked latest', async () => {
+    const app = await withSaved(['0.3.0', '0.4.0'])
+    const date = expect.any(Number)
+    expect(versions(app)).toEqual([
+      { version: '0.4.0', date, latest: true },
+      { version: '0.3.0', date }
+    ])
+    const { hasImage } = app.releases.installable()
+    expect([0, 1, 3, 6].map((n) => hasImage('0.3.0', n))).toEqual([true, false, true, false])
+    expect(hasImage('0.2.0', 3)).toBe(false)
+  })
+
+  it('version.lookup-no-repair: a deleted image is still listed; nothing is read or downloaded', async () => {
+    const saved = await withSaved(['0.3.0'])
+    const reads: string[] = []
+    const app = saved.relaunch(failing({ readFile: (p) => void reads.push(p) }))
+    await app.releases.open(false)
+    reads.length = 0
+    rmSync(app.fw('0.3.0'), { recursive: true, force: true })
+    expect(versions(app)).toHaveLength(1)
+    expect(app.releases.installable().hasImage('0.3.0', 3)).toBe(true)
+    expect(app.releases.saved('0.3.0')?.hasImage({ nodeId: 3 })).toBe(true)
+    expect(reads).toEqual([])
+    expect(app.github.requests).toEqual([])
+  })
+
+  it('version.not-cached: older than the five kept → not listed, never opened', async () => {
+    const app = await withSaved(['0.3.0', '0.4.0', '0.5.0', '0.6.0', '0.7.0', '0.8.0'])
+    expect(versions(app).map((v) => v.version)).toEqual([
+      '0.8.0',
+      '0.7.0',
+      '0.6.0',
+      '0.5.0',
+      '0.4.0'
+    ])
+    expect(app.releases.saved('0.3.0')).toBeUndefined()
+  })
+
+  it('version.client-too-old: a newer major, reported or saved, is listed last and never opened', async () => {
+    const app = await withSaved(['0.3.0'])
+    app.github.publish(buildRelease('2.0.0'))
+    await app.releases.checkNow()
+    const tooNew = { version: '2.0.0', date: expect.any(Number), tooNew: true }
+    expect(versions(app)).toEqual([expect.objectContaining({ version: '0.3.0' }), tooNew])
+    expect(app.releases.saved('2.0.0')).toBeUndefined()
+
+    // Saved by a newer client, then opened with this one.
+    const newer = launch({ github: app.github, dir: app.dir, supportedMajor: 2 })
+    await newer.releases.open(false)
+    await newer.releases.checkNow()
+    expect(newer.cached()).toEqual(['2.0.0', '0.3.0'])
+    const back = launch({ github: app.github, dir: app.dir })
+    await back.releases.open(false)
+    expect(versions(back)).toEqual([expect.objectContaining({ version: '0.3.0' }), tooNew])
+    expect(back.releases.saved('2.0.0')).toBeUndefined()
   })
 })
 

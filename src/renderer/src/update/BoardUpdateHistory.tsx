@@ -1,12 +1,14 @@
 import { historyText, historyTime, NO_HISTORY } from './history-view'
 import { useUpdateStore } from './store'
 
-/** A board's newest updates from this computer (#177), in its panel's Settings tab. */
+/** A board's newest updates from this computer (#177), under its manual install in the Settings tab. */
 export function BoardUpdateHistory({ board }: { board: number }) {
   const entries = useUpdateStore((s) => s.history.boards[board])
   return (
-    <div className="sh__sec">
-      <div className="section-h">History · this computer</div>
+    <>
+      <div className="section-h" style={{ marginTop: 14 }}>
+        History · this computer
+      </div>
       {entries?.length ? (
         <ul className="evt evt--one" aria-label="Update history">
           {entries.map((e, n) => {
@@ -22,6 +24,6 @@ export function BoardUpdateHistory({ board }: { board: number }) {
       ) : (
         <div className="hint">{NO_HISTORY}</div>
       )}
-    </div>
+    </>
   )
 }

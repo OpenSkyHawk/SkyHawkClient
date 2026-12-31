@@ -2,6 +2,7 @@
 // and the PSU limits the Cockpit draws against. Imported by main, preload and the renderer.
 import type { TELEM_PAGES } from '../firmware'
 import type { FirmwareVersion } from '../gateway/ipc'
+import type { InstallChoice } from '../releases/ipc'
 import { DASH } from '../format'
 
 export interface NodeStatus {
@@ -506,12 +507,6 @@ export interface BoardFirmware {
 /** Why a board's bootloader holds it (#175): its app is invalid, or it kept restarting. */
 export type BootTrouble = 'needs-firmware' | 'wont-start'
 
-/** Each bootloader state's chip (#175): the Firmware sheet's and the Attention line. */
-export const BOOT_CHIP: Record<BootTrouble, string> = {
-  'needs-firmware': 'NEEDS FIRMWARE',
-  'wont-start': 'WON’T START'
-}
-
 /** A board only a programmer updates: the Firmware sheet's line, and what blocks a board's update. */
 export const NO_BOOTLOADER = 'no bootloader — update it with a programmer'
 
@@ -704,7 +699,14 @@ export interface BoardPanel {
    * its Firmware sheet row (#175: the chip and the note), and *No bootloader* (its box: offline
    * with a version it last reported, too).
    */
-  firmware: { installed: string; hint?: string; row?: FirmwareRow; noBootloader?: true }
+  firmware: {
+    installed: string
+    hint?: string
+    row?: FirmwareRow
+    noBootloader?: true
+    /** The Settings tab's manual install (#177); absent for a board with no bootloader. */
+    manual?: ManualInstall
+  }
   /** Panel groups: "Reported by the node". */
   status?: Row[]
   /** Panel groups: its power zone, as resolved (D7). */
@@ -718,6 +720,29 @@ export interface BoardPanel {
   /** PDUs: the other PDUs in your cockpit on its console. */
   sharedWith?: string[]
 }
+
+/** What a board's *Install version…* offers (#177), and why nothing can be installed now. */
+export interface ManualInstall {
+  /** The saved releases with an image for it, newest first, and those too new for this client. */
+  versions: InstallChoice[]
+  blocked?: InstallBlock
+}
+
+/** Why *Install version…* is disabled (#177). */
+export type InstallBlock =
+  /** The Gateway isn't connected. */
+  | 'link'
+  /** The Gateway answers, its cockpit side doesn't: no board can be reached. */
+  | 'cockpit-silent'
+  | 'offline'
+  /** It hasn't reported its firmware version. */
+  | 'not-reported'
+  /** An update runs, or the Gateway still finishes one. */
+  | 'updating'
+  /** No saved release has an image for it. */
+  | 'no-image'
+  /** No other version is saved for it than the one left out, or only ones too new for this client. */
+  | 'only-installed'
 
 /**
  * The power zones a panel can be given: only PDUs in your cockpit (D7), a hidden one labelled
@@ -847,6 +872,30 @@ export type FirmwareStatus =
   | 'update'
   | 'newer'
   | 'ok'
+
+/**
+ * Each status's chip, wherever it shows: the Firmware sheet, a board's panel, the update dialog
+ * (#177) and Attention. `no-release` has none.
+ */
+export const FIRMWARE_CHIP: Record<
+  Exclude<FirmwareStatus, 'no-release'>,
+  { text: string; tone: 'upd' | 'mute' | 'err' | 'warn' | 'ok' }
+> = {
+  updating: { text: 'UPDATING', tone: 'upd' },
+  paused: { text: 'PAUSED', tone: 'mute' },
+  'not-responding': { text: 'NOT RESPONDING', tone: 'err' },
+  'in-drive': { text: 'IN UPDATE DRIVE', tone: 'warn' },
+  off: { text: 'OFFLINE', tone: 'mute' },
+  'needs-firmware': { text: 'NEEDS FIRMWARE', tone: 'err' },
+  'wont-start': { text: 'WON’T START', tone: 'err' },
+  'not-reported': { text: 'NOT REPORTED', tone: 'mute' },
+  manual: { text: 'MANUAL UPDATE ONLY', tone: 'warn' },
+  mismatch: { text: 'MAJOR MISMATCH', tone: 'warn' },
+  custom: { text: 'CUSTOM FIRMWARE', tone: 'mute' },
+  update: { text: 'UPDATE AVAILABLE', tone: 'upd' },
+  newer: { text: 'NEWER THAN RELEASE', tone: 'mute' },
+  ok: { text: 'UP TO DATE', tone: 'ok' }
+}
 
 /** One Firmware sheet row: a Gateway side or a board in your cockpit. */
 export interface FirmwareRow {

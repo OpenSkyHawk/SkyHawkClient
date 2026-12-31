@@ -131,6 +131,7 @@ export class AppServices {
       gatewayPresent: () => this.connection.gatewayPresent(),
       cockpitMajor: () => this.connection.deviceStatus().gateway?.firmware?.version?.major,
       release: () => this.releases.target(),
+      saved: (version) => this.releases.saved(version),
       usb: {
         link: {
           take: () => this.connection.takeForUpdate(),
@@ -166,11 +167,11 @@ export class AppServices {
         // The boards (#175): the release's image, and what nodes knows about each.
         boards: {
           image: (version, nodeId) => this.releases.nodeImage(version, nodeId),
-          board: (nodeId) => this.nodes.boardToUpdate(nodeId),
+          board: (nodeId, picked) => this.nodes.boardToUpdate(nodeId, picked),
           row: (nodeId) => this.nodes.boardRow(nodeId),
           wholeRosterSince: (t) => this.nodes.wholeRosterSince(t),
           askRoster: () => this.nodes.requestNodes(),
-          gatewayFirst: () => this.nodes.gatewayFirst(),
+          gatewayFirst: (picked) => this.nodes.gatewayFirst(picked),
           gatewayMajor: () => this.connection.deviceStatus().gateway?.firmware?.version?.major,
           offMajor: (exceptNodeId) => this.nodes.offMajor(exceptNodeId)
         },
@@ -270,7 +271,9 @@ export class AppServices {
     this.connection.onStatus(() => this.relay.inputsChanged())
     // The Firmware sheet compares every board with the newest saved release (#173): after every
     // `releases:state` push, the first of which follows the start scan.
-    this.releases.onState(() => this.nodes.releaseChanged(this.releases.target()))
+    this.releases.onState(() =>
+      this.nodes.releaseChanged(this.releases.target(), this.releases.installable())
+    )
     // The update dialog's checks follow the relay, the link and the saved releases (#173), and a
     // calibration session (#187: the Gateway refuses an update during one).
     this.releases.onState(() => this.update.inputsChanged())

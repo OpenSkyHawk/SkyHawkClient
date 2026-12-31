@@ -336,7 +336,8 @@ function launch(opts: ServicesOptions) {
     [CTRL.releasesCheck]: () => services.releases.checkNow(),
     [CTRL.releasesClear]: () => services.releases.clear(),
     [CTRL.updateGet]: () => services.update.state(),
-    [CTRL.updateOpen]: (target: UpdateTargetRef) => services.update.openUpdate(target),
+    [CTRL.updateOpen]: (target: UpdateTargetRef, version?: string) =>
+      services.update.openUpdate(target, version),
     [CTRL.updateAck]: (on: boolean) => services.update.ack(on),
     [CTRL.updateStart]: () => services.update.start(),
     [CTRL.updateRetry]: () => services.update.retry(),

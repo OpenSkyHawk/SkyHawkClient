@@ -12,7 +12,7 @@ import type {
   PduOutage,
   StrayItem
 } from '@shared/nodes'
-import { BOOT_CHIP } from '@shared/nodes'
+import { FIRMWARE_CHIP } from '@shared/nodes'
 import { lastSeenLabel } from '@shared/format'
 import { RECOVERED_FLAG, shownHealth } from '../../gateway'
 import { isReportableNew, newState, strayKind } from '../node-model'
@@ -54,7 +54,7 @@ export function attentionItems(
     // A board its bootloader holds (#175): its line is the Firmware sheet's chip.
     if ((r.status !== 'needs-firmware' && r.status !== 'wont-start') || r.nodeId === undefined)
       continue
-    const flag = BOOT_CHIP[r.status]
+    const flag = FIRMWARE_CHIP[r.status].text
     items.push({
       key: `b-${r.nodeId}`,
       nodeId: r.nodeId,
