@@ -967,6 +967,41 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     })
   })
 
+  describe('#177 the image went in, but the cockpit side was slow to report (TIMEOUT)', () => {
+    const UNPROVEN = { phase: 'fail', failure: { kind: 'no-confirmation' } }
+    /** Update from 0.2.9; the Gateway's result is TIMEOUT, seen or (`cut`) read once back. */
+    async function slow(cut: boolean, reports?: string) {
+      const { app, gw, sim } = await launch({ bridge: '0.2.9' })
+      gw.uploader.next = { result: 'TIMEOUT' }
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      if (cut) gw.cutOnFlash()
+      const done = app.invoke(CTRL.updateStart)
+      await gw.run(cut ? 5_000 : 2_000)
+      sim.bridge = reports
+      if (cut) gw.plug()
+      await gw.run(14_000, 50)
+      await done // it always ends by itself
+      return { app, state: update(app) }
+    }
+
+    it.each([
+      ['its result seen', false],
+      ['the link lost as the Gateway took it', true]
+    ])('its own row then names the version: done (%s)', async (_n, cut) => {
+      const { app, state } = await slow(cut, '0.3.0')
+      expect(state).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+      expect(app.lastPush('update:history')!.last).toMatchObject({ result: { kind: 'ok' } })
+    })
+
+    it.each([
+      ['no row in time', undefined],
+      ['a row with another version', '0.2.9']
+    ])('%s: no confirmation, seen or not', async (_n, reports) => {
+      expect((await slow(false, reports)).state).toMatchObject(UNPROVEN)
+      expect((await slow(true, reports)).state).toMatchObject(UNPROVEN)
+    })
+  })
+
   it('bridge.busy-calibration: a calibration session on the Gateway refuses UPL_FLASH', async () => {
     const { app, gw } = await launch({ bridge: '0.2.9' })
     gw.uploader.calibrationSession = true

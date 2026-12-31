@@ -355,15 +355,19 @@ export class CockpitSideUpdate implements UpdateFlow {
     // The result kept may be another flash's: a board's, or an earlier one of this side's.
     if (!watch.started || r.outcome.target !== UPL_TARGET.bridge) return this.judgeFromRow(watch)
     proof.ended(watch, r.outcome)
+    // The image went in, but no row came in the Gateway's time: a slow start reads so too. (A
+    // VERSION_MISMATCH stands: the cockpit side sends its own row, and its old app is erased.)
+    if (r.outcome.result === 'TIMEOUT') return this.judgeFromRow(watch, true)
     return this.session.outcome(r.outcome, watch, this)
   }
 
   /**
    * The result was lost (the USB side's power, or this flash was never seen to start): the cockpit
    * side's own row says what it runs — one asked for from now on, since a row from before may still
-   * be the old one. It counts as installed only with proof (InstallProof).
+   * be the old one. It counts as installed only with proof (InstallProof). `timedOut`: the Gateway's
+   * own result was that it didn't report in time; anything but the version installed leaves it so.
    */
-  private async judgeFromRow(watch: FlashWatch): Promise<RunResult> {
+  private async judgeFromRow(watch: FlashWatch, timedOut = false): Promise<RunResult> {
     const { proof } = this.session
     const since = this.ports.now()
     let version: string | undefined
@@ -377,6 +381,7 @@ export class CockpitSideUpdate implements UpdateFlow {
         ? { ok: true, reports: version }
         : failed({ kind: 'no-confirmation' }, watch.furthest)
     }
+    if (timedOut) return failed({ kind: 'no-confirmation' }, watch.furthest)
     if (version) {
       this.session.left = 'refused' // it runs one
       proof.ranOther = true
