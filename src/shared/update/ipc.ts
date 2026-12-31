@@ -160,7 +160,7 @@ export type UpdateCalibration =
   | 'restore-failed'
 
 /**
- * What the bus looks like after a board's update (#175), against the Gateway's major. Boards on
+ * What the bus looks like after a board's update (#175) or the cockpit side's (#177), against the Gateway's major. Boards on
  * different majors don't work together (#171).
  */
 export interface UpdateMajors {
@@ -216,7 +216,8 @@ export interface UpdateState {
    */
   halves?: { usb: number; cockpit: number }
   /**
-   * A board (#175): boards on another major than the Gateway's cockpit side after this update. The
+   * A board (#175) or the cockpit side (#177): boards on another major than the Gateway's cockpit
+   * side after this update. The
    * start waits for *I understand* (`ack`).
    */
   majors?: UpdateMajors
@@ -244,7 +245,15 @@ export interface UpdateState {
    */
   after?: UpdateLeft
   /** The result: the version it reports, and what happened to its calibration. */
-  done?: { reports: string; calibration?: UpdateCalibration }
+  done?: {
+    reports: string
+    calibration?: UpdateCalibration
+    /**
+     * A version was picked for the USB side (#177), and the cockpit side now runs another than the
+     * one it carries: *Install version…* there matches it.
+     */
+    cockpitDiffers?: true
+  }
   /** The DCS relay is running (the confirm check, and the done step's hint when it isn't). */
   relayRunning: boolean
 }
@@ -313,7 +322,7 @@ export const UPDATE_CTRL = {
   updateGet: 'update:get',
   /**
    * Open the dialog's confirm step for a target (refused while another update runs): at the release
-   * the Firmware sheet compares with, or for a board at a saved version picked by hand (#177).
+   * the Firmware sheet compares with, or at a saved version picked by hand (#177).
    */
   updateOpen: 'update:open',
   /** Tick or untick *I understand*. */

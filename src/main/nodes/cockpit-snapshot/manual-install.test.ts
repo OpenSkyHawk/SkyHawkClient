@@ -1,8 +1,8 @@
 // #177: what a board's *Install version…* lists, and why it is disabled.
 import { describe, expect, it } from 'vitest'
-import type { BoardFirmware, NodeModelEntry, NodeView } from '@shared/nodes'
+import type { BoardFirmware, FirmwareRow, NodeModelEntry, NodeView } from '@shared/nodes'
 import type { SavedReleases } from '@shared/releases'
-import { manualInstall, type ManualInstallInputs } from './manual-install'
+import { gatewayInstall, manualInstall, type ManualInstallInputs } from './manual-install'
 
 const view = (firmware: Partial<BoardFirmware> = {}, entry: Partial<NodeModelEntry> = {}) =>
   ({
@@ -16,7 +16,8 @@ const saved = (nodes = [3]): SavedReleases => ({
     { version: '1.0.0' },
     { version: '2.0.0', tooNew: true }
   ],
-  hasImage: (_v, nodeId) => nodes.includes(nodeId)
+  hasImage: (_v, of) => 'side' in of || nodes.includes(of.nodeId),
+  usbSide: { findable: (v) => v !== '1.0.0', lostUpTo: '1.0.0' }
 })
 const at = (v: NodeView, over: Partial<ManualInstallInputs> = {}) =>
   manualInstall(v, {
@@ -77,5 +78,49 @@ describe('manual install (#177)', () => {
     const tooNew = { version: '2.0.0', tooNew: true as const }
     const both = { ...only, versions: [...only.versions, tooNew] }
     expect(at(view(), { saved: both })).toEqual({ versions: [tooNew], blocked: 'only-installed' })
+  })
+})
+
+describe('the Gateway sides’ manual install (#177)', () => {
+  const side = (
+    side: 'usb' | 'cockpit',
+    row: Partial<FirmwareRow> = {},
+    over: Partial<ManualInstallInputs> = {}
+  ) =>
+    gatewayInstall(
+      { key: side, side, name: '', status: 'ok', version: '1.0.1', attention: false, ...row },
+      { live: true, cockpitSilent: false, updating: false, saved: saved([0]), ...over }
+    )
+
+  it('the cockpit side by node 0’s image; the USB side only what this client can find after', () => {
+    expect(side('cockpit')!.versions.map((c) => c.version)).toEqual(['1.0.0', '2.0.0'])
+    expect(side('cockpit', {}, { saved: saved([3]) })!.blocked).toBe('no-image')
+    // 1.0.0 is left out: 1.0.1, which it runs, is the only one it could take.
+    expect(side('usb')).toEqual({
+      versions: [{ version: '2.0.0', tooNew: true }],
+      blocked: 'none-findable',
+      lostUpTo: '1.0.0'
+    })
+  })
+
+  it.each([
+    ['link', 'usb', {}, { live: false }],
+    ['link', 'cockpit', {}, { live: false }],
+    ['cockpit-silent', 'cockpit', { status: 'not-responding' }, { cockpitSilent: true }],
+    ['updating', 'usb', {}, { updating: true }],
+    ['not-reported', 'usb', { version: undefined }, {}],
+    ['not-reported', 'cockpit', { version: undefined }, {}]
+  ] as const)('blocked: %s (%s)', (blocked, key, row, over) => {
+    expect(side(key, row, over)!.blocked).toBe(blocked)
+  })
+
+  it('a silent cockpit side doesn’t hold the USB side', () => {
+    const r = side('usb', { version: '0.9.0' }, { cockpitSilent: true })!
+    expect(r.blocked).toBeUndefined()
+    expect(r.versions[0]!.version).toBe('1.0.1')
+  })
+
+  it('no bootloader: nothing', () => {
+    expect(side('cockpit', { status: 'manual' })).toBeUndefined()
   })
 })

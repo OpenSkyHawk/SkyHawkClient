@@ -23,7 +23,8 @@ import type {
   NodeSnapshot,
   NodeStatus,
   ResetOptions,
-  ResetPreview
+  ResetPreview,
+  ManualInstall
 } from '@shared/nodes'
 import type { Emit } from '@shared/app'
 import type { LogEventInput } from '@shared/events'
@@ -88,6 +89,7 @@ import {
   type MappingFileIO
 } from './mapping-store'
 import { CockpitSnapshotHost } from './cockpit-host'
+import { boardFirmware } from './cockpit-snapshot/views'
 import type { GatewayFirst } from './cockpit-snapshot'
 import { MappingSequences } from './mapping-sequence'
 
@@ -144,6 +146,8 @@ export interface CockpitSideInput {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run follows: its USB side isn't offered an update. */
   flashing?: true
+  /** Its last update left it with no app: silent, before the silence is noticed (#177). */
+  erased?: true
   /** The version each board won't start, where this client installed it last (#177). */
   crashed?: Readonly<Record<number, string>>
   quiet: boolean
@@ -194,6 +198,12 @@ export function withFaultInfo(n: NodeStatus): NodeStatus {
     faultLabel: text?.label ?? fc?.label,
     faultDesc: text?.description ?? fc?.description
   }
+}
+
+/** *Install version…* can install `version` now. */
+function offers(manual: ManualInstall | undefined, version: string): boolean {
+  const choice = manual?.versions.find((c) => c.version === version)
+  return !!choice && !choice.tooNew && !manual?.blocked
 }
 
 export class NodeHub implements NodeLineSink {
@@ -357,6 +367,7 @@ export class NodeHub implements NodeLineSink {
       cockpitUpdating: s.updating,
       boardUpdating: s.board,
       flashing: s.flashing,
+      cockpitErased: s.erased,
       crashed: s.crashed
     })
   }
@@ -376,9 +387,7 @@ export class NodeHub implements NodeLineSink {
     if (picked === undefined) {
       if (!row.action) return undefined
     } else {
-      const manual = snap.panels[nodeId]?.firmware.manual
-      const choice = manual?.versions.find((c) => c.version === picked)
-      if (!choice || choice.tooNew || manual?.blocked) return undefined
+      if (!offers(snap.panels[nodeId]?.firmware.manual, picked)) return undefined
     }
     const kind = this.kindOf(nodeId)
     const boot = snap.views.find((v) => v.entry.nodeId === nodeId)?.firmware.boot
@@ -389,6 +398,23 @@ export class NodeHub implements NodeLineSink {
       ...(boot && { boot }),
       status: row.status
     }
+  }
+
+  /**
+   * A Gateway side's Firmware sheet status, while its *Install version…* offers `picked` (#177), by
+   * the list's own rule; else undefined.
+   */
+  sideToInstall(side: 'usb' | 'cockpit', picked: string): FirmwareStatus | undefined {
+    const snap = this.cockpit.state()
+    if (!offers(snap.gatewayInstall[side], picked)) return undefined
+    return snap.firmware.rows.find((r) => r.side === side)?.status
+  }
+
+  /** What the cockpit side runs, by a row that answers a request sent at `t` or later (#177). */
+  bridgeVersionSince(t: number): string | undefined {
+    const row = this.roster.bridgeSince(t)
+    const v = row && reportedVersion(row)
+    return v ? `${v.major}.${v.minor}.${v.patch}` : undefined
   }
 
   /** A board's row as the bus last gave it: what an update's result is judged from. */
@@ -421,21 +447,23 @@ export class NodeHub implements NodeLineSink {
     return this.cockpit.gatewayFirst(picked)
   }
 
-  /** The boards in your cockpit, on the bus now, on another major than the Gateway (#171). */
-  offMajor(exceptNodeId: number): { name: string; version: string }[] {
-    return this.cockpit
-      .state()
-      .views.filter(
-        ({ entry: e, firmware }) =>
-          e.nodeId !== exceptNodeId &&
-          e.source !== 'new' &&
-          e.availability === 'online' &&
-          firmware.mismatch
-      )
-      .map(({ entry, firmware: { version: v } }) => ({
-        name: entry.name,
-        version: v ? `${v.major}.${v.minor}.${v.patch}` : ''
-      }))
+  /**
+   * The boards in your cockpit, on the bus now, on another major than `major`: what the Gateway's
+   * cockpit side runs, or will after its update (#171, #177). One its bootloader holds runs none.
+   * While the cockpit side is silent no board is known: then as each last reported on this link.
+   */
+  offMajor(major: number, exceptNodeId?: number): { name: string; version: string }[] {
+    const last = this.cockpitSilent
+      ? new Map(this.roster.snapshot().map((n) => [n.nodeId, n]))
+      : undefined
+    return this.cockpit.state().views.flatMap(({ entry: e, firmware }) => {
+      if (e.nodeId === exceptNodeId || e.source === 'new') return []
+      const status = last?.get(e.nodeId)
+      if (last ? !status?.present : e.availability !== 'online') return []
+      const { boot, version: v } = last ? boardFirmware({ ...e, status }) : firmware
+      if (boot || !v || v.major === major) return []
+      return [{ name: e.name, version: `${v.major}.${v.minor}.${v.patch}` }]
+    })
   }
 
   /** The cockpit side sends no status while its USB side answers (#187): no board is known. */

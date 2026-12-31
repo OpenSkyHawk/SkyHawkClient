@@ -49,11 +49,12 @@ import {
   firmwareSheet,
   gatewayFirst,
   type FirmwareInputs,
-  type GatewayFirst
+  type GatewayFirst,
+  isCockpitSilent
 } from './firmware-sheet'
 import { boardZones } from '../power-zone'
 import { boardOpens, cockpitMembers } from './members'
-import { manualInstall } from './manual-install'
+import { gatewayInstall, manualInstall } from './manual-install'
 import { boardPanels, zoneChoices } from './panels'
 import { planZones } from './plan-zones'
 import { settingsNodes } from './registry-rows'
@@ -105,14 +106,17 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
   }))
   const firmware = firmwareSheet(views, live, i.device, i.firmware ?? {})
   const f = i.firmware ?? {}
+  const install = {
+    live,
+    cockpitSilent: isCockpitSilent(i.device, f),
+    updating: !!f.cockpitUpdating || !!f.boardUpdating || !!f.flashing,
+    saved: f.saved
+  }
   const manual = (v: NodeView) =>
-    manualInstall(v, {
-      live,
-      cockpitSilent: !!i.device.gateway?.cockpitSide,
-      updating: !!f.cockpitUpdating || !!f.boardUpdating || !!f.flashing,
-      saved: f.saved,
-      crashed: f.crashed?.[v.entry.nodeId]
-    })
+    manualInstall(v, { ...install, crashed: f.crashed?.[v.entry.nodeId] })
+  const side = (key: 'usb' | 'cockpit') =>
+    gatewayInstall(firmware.rows.find((r) => r.side === key)!, install)
+  const cockpitInstall = side('cockpit')
   const snapshot: CockpitSnapshot = {
     rev: i.rev,
     live,
@@ -140,6 +144,10 @@ export function buildCockpitSnapshot(i: CockpitSnapshotInput): CockpitBuild {
     nodesCard: nodesSummary(views, outages, strays, zones, live),
     settings: settingsNodes(model, i.registry, live),
     firmware,
+    gatewayInstall: {
+      usb: side('usb')!,
+      ...(cockpitInstall && { cockpit: cockpitInstall })
+    },
     cockpitUpdating: live && !!i.firmware?.cockpitUpdating,
     ...(updating !== undefined && { boardUpdating: updating })
   }

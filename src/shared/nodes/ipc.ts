@@ -721,18 +721,26 @@ export interface BoardPanel {
   sharedWith?: string[]
 }
 
-/** What a board's *Install version…* offers (#177), and why nothing can be installed now. */
+/**
+ * What *Install version…* offers a board or a Gateway side (#177), and why nothing can be installed
+ * now.
+ */
 export interface ManualInstall {
   /** The saved releases with an image for it, newest first, and those too new for this client. */
   versions: InstallChoice[]
   blocked?: InstallBlock
+  /**
+   * The Gateway's USB side: saved versions up to this one aren't listed, since this client couldn't
+   * find the Gateway after installing them. Absent when none was left out.
+   */
+  lostUpTo?: string
 }
 
 /** Why *Install version…* is disabled (#177). */
 export type InstallBlock =
   /** The Gateway isn't connected. */
   | 'link'
-  /** The Gateway answers, its cockpit side doesn't: no board can be reached. */
+  /** The Gateway answers, its cockpit side doesn't: neither it nor a board can be reached. */
   | 'cockpit-silent'
   | 'offline'
   /** It hasn't reported its firmware version. */
@@ -741,6 +749,8 @@ export type InstallBlock =
   | 'updating'
   /** No saved release has an image for it. */
   | 'no-image'
+  /** Every other saved version was left out for `lostUpTo`, which says so. */
+  | 'none-findable'
   /** No other version is saved for it than the one left out, or only ones too new for this client. */
   | 'only-installed'
 
@@ -1073,6 +1083,11 @@ export interface CockpitSnapshot {
   /** The Firmware button and sheet (#173). */
   firmware: FirmwareSheet
   /**
+   * The Gateway sheet's *Install version…* for each side (#177); its versions and buttons are the
+   * Firmware sheet's rows. No `cockpit` where that side has no bootloader.
+   */
+  gatewayInstall: { usb: ManualInstall; cockpit?: ManualInstall }
+  /**
    * The Gateway's cockpit side updates (#187): every board is paused, not offline — the tiles show
    * ↻ and the plan its hint.
    */
@@ -1120,6 +1135,10 @@ export const COCKPIT_IDLE: CockpitSnapshot = {
     options: { '': { '': [] }, Left: { '': [] }, Center: { '': [] }, Right: { '': [] } }
   },
   adopt: [],
+  gatewayInstall: {
+    usb: { versions: [], blocked: 'link' },
+    cockpit: { versions: [], blocked: 'link' }
+  },
   overview: {
     tile: { value: '—', sub: 'no live node status', tone: 'none' },
     banner: null,

@@ -190,6 +190,8 @@ export class NodeRoster {
   private completeAt?: number
   /** When the request the last whole reply answered went out. */
   private wholeAskedAt?: number
+  /** When the request the bridge's own last row answered went out (#177). */
+  private bridgeAskedAt?: number
   private dirty = false
   /** The last reply that ended short of its count, until taken (takeIncompleteReply). */
   private incomplete?: IncompleteReply
@@ -211,6 +213,7 @@ export class NodeRoster {
     this.legacy = undefined
     this.completeAt = undefined
     this.wholeAskedAt = undefined
+    this.bridgeAskedAt = undefined
     this.incomplete = undefined
     this.dirty = true
   }
@@ -266,6 +269,7 @@ export class NodeRoster {
         // nor what an earlier reply that never ended brought — so its count can be checked.
         this.burst = []
         this.replying = true
+        this.bridgeAskedAt = this.burstAt ?? this.bridgeAskedAt
       }
       this.burst.push(ns)
       const prev = this.nodes.get(ns.nodeId)
@@ -366,6 +370,15 @@ export class NodeRoster {
    */
   wholeSince(t: number): boolean {
     return this.wholeAskedAt !== undefined && this.wholeAskedAt >= t
+  }
+
+  /**
+   * The bridge's own row, once one has come to a request sent at `t` or later (#177). Unlike a whole
+   * reply it counts while the roster is held: it says what the cockpit side runs, and no board.
+   */
+  bridgeSince(t: number): NodeStatus | undefined {
+    const fresh = this.bridgeAskedAt !== undefined && this.bridgeAskedAt >= t
+    return fresh ? this.nodes.get(BRIDGE_NODE_ID) : undefined
   }
 
   /** True once since the last call if the roster changed (drives throttled emits). */

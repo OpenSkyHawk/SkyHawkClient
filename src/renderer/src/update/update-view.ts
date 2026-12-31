@@ -468,9 +468,10 @@ export interface UpdateView {
   pct: number
   pctText: string
   fail?: { title: string; text: string }
-  /** Done: the board's line, the calibration note, the relay hint. */
+  /** Done: the board's line, the calibration note, the Gateway's sides (#177), the relay hint. */
   doneSub?: string
   calNote?: string
+  sidesNote?: string
   relayHint?: string
   foot: string
 }
@@ -501,6 +502,7 @@ export function updateView(s: UpdateState): UpdateView {
     },
     checks: s.checks.map((c) => checkView(c, s)).filter((c): c is CheckView => !!c),
     warns: [
+      ...(s.majors ? majorWarns(s.majors, s.name) : []),
       ...(s.halves
         ? [
             {
@@ -508,8 +510,7 @@ export function updateView(s: UpdateState): UpdateView {
               text: `its USB side would be on ${s.halves.usb}.x and its cockpit side on ${s.halves.cockpit}.x. Update both halves together.`
             }
           ]
-        : []),
-      ...(s.majors ? majorWarns(s.majors, s.name) : [])
+        : [])
     ],
     notes: notesView(s, about),
     startLabel: s.fromState && !s.manual ? 'Retry the update' : `Update to ${s.to}`,
@@ -525,6 +526,10 @@ export function updateView(s: UpdateState): UpdateView {
     ...(done && {
       doneSub: `now ${done.reports}${done.calibration === 'restored' ? ' · axis calibration restored' : ''}`,
       ...(done.calibration && { calNote: CAL_NOTE[done.calibration] }),
+      ...(done.cockpitDiffers && {
+        sidesNote:
+          'The cockpit side now differs from the USB side’s firmware — Install version… on the cockpit side matches it.'
+      }),
       ...(!s.relayRunning && {
         relayHint: 'The relay stays stopped. Start it from the pill when you’re ready to fly.'
       })

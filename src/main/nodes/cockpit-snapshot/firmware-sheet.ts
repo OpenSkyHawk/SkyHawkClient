@@ -46,6 +46,8 @@ export interface FirmwareInputs {
   boardUpdating?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
   flashing?: true
+  /** The cockpit side's last update left it with no app (#177): silent, whatever its row named. */
+  cockpitErased?: true
   /** The saved releases a board can be set to by hand (#177). */
   saved?: SavedReleases
   /** The version each board won't start, by NODE_ID, where this client installed it last (#177). */
@@ -122,7 +124,7 @@ function cockpitRow(live: boolean, device: DeviceStatus, f: FirmwareInputs): Fir
     return row({ ...base, status: 'updating', ...(up.from && { version: up.from }), to: up.to })
   }
   const fw = device.gateway?.firmware
-  if (live && device.gateway?.cockpitSide) {
+  if (live && isCockpitSilent(device, f)) {
     const to = bundled ?? f.release?.version
     return row({
       ...base,
@@ -165,6 +167,13 @@ function cockpitRow(live: boolean, device: DeviceStatus, f: FirmwareInputs): Fir
     ...(status === 'update' && action)
   })
 }
+
+/**
+ * The Gateway answers, its cockpit side doesn't: its silence was noticed, or its last update left it
+ * with no app, which is known first (#177).
+ */
+export const isCockpitSilent = (device: DeviceStatus, f: FirmwareInputs): boolean =>
+  !!device.gateway?.cockpitSide || !!f.cockpitErased
 
 /** What the Gateway updates before any board (gatewayFirst). */
 export type GatewayFirst = 'cockpit' | 'usb' | 'manual'

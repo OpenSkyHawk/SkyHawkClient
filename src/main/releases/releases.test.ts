@@ -739,8 +739,13 @@ describe('what a manual install can pick from (#177)', () => {
       { version: '0.3.0', date }
     ])
     const { hasImage } = app.releases.installable()
-    expect([0, 1, 3, 6].map((n) => hasImage('0.3.0', n))).toEqual([true, false, true, false])
-    expect(hasImage('0.2.0', 3)).toBe(false)
+    expect([0, 1, 3, 6].map((n) => hasImage('0.3.0', { nodeId: n }))).toEqual([
+      true,
+      false,
+      true,
+      false
+    ])
+    expect(hasImage('0.2.0', { nodeId: 3 })).toBe(false)
   })
 
   it('version.lookup-no-repair: a deleted image is still listed; nothing is read or downloaded', async () => {
@@ -751,7 +756,7 @@ describe('what a manual install can pick from (#177)', () => {
     reads.length = 0
     rmSync(app.fw('0.3.0'), { recursive: true, force: true })
     expect(versions(app)).toHaveLength(1)
-    expect(app.releases.installable().hasImage('0.3.0', 3)).toBe(true)
+    expect(app.releases.installable().hasImage('0.3.0', { nodeId: 3 })).toBe(true)
     expect(app.releases.saved('0.3.0')?.hasImage({ nodeId: 3 })).toBe(true)
     expect(reads).toEqual([])
     expect(app.github.requests).toEqual([])

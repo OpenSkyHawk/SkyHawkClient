@@ -11,7 +11,8 @@ import { firmwareHint, firmwareNone, firmwareRowView } from './firmware-view'
 export function FirmwareSheet(props: {
   sheet: FirmwareSheetData
   releaseCard: ReactNode
-  onOpen: (nodeId: number) => void
+  /** A row's *›*: a board's panel, or the Gateway sheet (#177). */
+  onOpen: (what: number | 'gateway') => void
   /**
    * A row's *Update* or *Retry*: the update dialog on that board, or on the USB side first
    * (`usb-first`, #187). The app opens it (#173).
@@ -67,16 +68,14 @@ export function FirmwareSheet(props: {
                     {r.button}
                   </button>
                 )}
-                {r.opens !== undefined && (
-                  <button
-                    className="cog"
-                    title={`Open ${r.name}`}
-                    aria-label={`Open ${r.name}`}
-                    onClick={() => props.onOpen(r.opens!)}
-                  >
-                    <Chevron />
-                  </button>
-                )}
+                <button
+                  className="cog"
+                  title={`Open ${r.name}`}
+                  aria-label={`Open ${r.name}`}
+                  onClick={() => props.onOpen(r.opens)}
+                >
+                  <Chevron />
+                </button>
               </li>
             ))}
           </ul>

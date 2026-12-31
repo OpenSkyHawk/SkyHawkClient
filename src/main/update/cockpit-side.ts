@@ -6,6 +6,7 @@
 // roster; the "not responding" rule itself is the Gateway's health (gateway-health), which asks
 // `probe()` whether the USB side still answers.
 import { BOOT, NODE_BOOT_STATE, UPL_TARGET } from '@shared/firmware'
+import type { FirmwareStatus } from '@shared/nodes'
 import type { ReleaseTarget } from '@shared/releases'
 import { BoardUpdate, type BoardPorts, type BoardTiming } from './board-update'
 import {
@@ -34,6 +35,11 @@ export interface CockpitSideState {
   board?: { nodeId: number; from?: string; to: string }
   /** The Gateway flashes something no run here follows (#175): its USB side must not restart. */
   flashing?: true
+  /**
+   * The last attempt left the cockpit side with no app: silent until its row is back, whatever its
+   * last row names (#177). Known at once, before its silence is noticed.
+   */
+  erased?: true
   /** The version each board won't start, where this client installed it last (#177). */
   crashed?: Record<number, string>
   /** Its silence is expected now (a flash runs, or it returns to its app): not news. */
@@ -207,17 +213,22 @@ export class CockpitSide {
 
   /**
    * The cockpit side's update for the dialog, at the bundle's version or else the saved release's;
-   * undefined with neither, or before the connect read answered.
+   * undefined with neither, or before the connect read answered. `picked`: `release` was picked by
+   * hand (#177) and is the target; the bundle serves it when the USB side carries that version.
    */
-  flow(release: ReleaseTarget | undefined): CockpitSideUpdate | undefined {
-    const info = this.info
-    const bundled = info?.bridgeFw
-    const to = bundled ?? release?.version
+  flow(
+    release: ReleaseTarget | undefined,
+    picked?: { status: FirmwareStatus }
+  ): CockpitSideUpdate | undefined {
+    const bundled = this.info?.bridgeFw
+    const to = picked ? release?.version : (bundled ?? release?.version)
     if (!to) return undefined
     return new CockpitSideUpdate(
       {
         to,
-        bundle: !!bundled,
+        bundle: bundled === to,
+        ...(picked && { picked }),
+        leftFlash: () => this.leftFlash(UPL_TARGET.bridge),
         ...(release && { release }),
         ...(this.usb && { usb: this.usb }),
         notResponding: this.notResponding(),
@@ -271,10 +282,7 @@ export class CockpitSide {
         release,
         picked,
         memory,
-        leftFlash: () => {
-          const flash = this.left?.flash
-          return flash?.target === nodeId ? flash.to : undefined
-        },
+        leftFlash: () => this.leftFlash(nodeId),
         uploader: () => !!this.info,
         noUploader: () => this.info === null
       },
@@ -290,6 +298,17 @@ export class CockpitSide {
       },
       this.deps.boardTiming
     )
+  }
+
+  /** The version a flash left running installs on `target`, while it is known to run. */
+  private leftFlash(target: number): string | undefined {
+    const flash = this.left?.flash
+    return flash?.target === target ? flash.to : undefined
+  }
+
+  /** The cockpit-side version the USB side carries, as this connect read it. */
+  carries(): string | undefined {
+    return this.info?.bridgeFw
   }
 
   private from(): string | undefined {
@@ -346,6 +365,7 @@ export class CockpitSide {
       ...(this.updating && { updating: this.updating }),
       ...(this.board && { board: this.board }),
       ...(this.elsewhere && { flashing: true as const }),
+      ...(this.leftBehind.of(UPL_TARGET.bridge)?.left === 'erased' && { erased: true as const }),
       ...(Object.keys(crashed).length && { crashed }),
       quiet: !!this.updating || !!this.board || !!this.settleTimer || !!this.elsewhere
     }

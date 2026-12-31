@@ -1,7 +1,7 @@
 // The Firmware button, sheet rows and Overview banner in words (#173), pure: main decides every
 // row's status, the count and what can update (`cockpit:snapshot` firmware, overview.firmware);
 // this only words them, as the design's `fwInfo` table draws them (CockpitMap.dc.html:837-850).
-import { dayMonth } from '@shared/format'
+import { DASH, dayMonth } from '@shared/format'
 import {
   FIRMWARE_CHIP,
   NO_BOOTLOADER,
@@ -26,8 +26,8 @@ export interface FirmwareRowView {
   chip?: string
   chipCls?: string
   sub: string
-  /** The board it opens (its panel); a Gateway side opens nothing yet (#177's Gateway sheet). */
-  opens?: number
+  /** What it opens: a board's panel by NODE_ID, or the Gateway sheet for either side (#177). */
+  opens: number | 'gateway'
   /** Its button, as main offers it: the Gateway’s sides (#173, #187) or a board (#175). */
   update?: true
   /**
@@ -111,7 +111,7 @@ function sub(r: FirmwareRow, target: string | undefined): string {
 export function firmwareRowView(r: FirmwareRow, target: string | undefined): FirmwareRowView {
   const name = r.nodeId === undefined ? r.name : `${r.name} · #${r.nodeId}`
   const opens = {
-    ...(r.nodeId !== undefined && { opens: r.nodeId }),
+    opens: r.nodeId ?? ('gateway' as const),
     ...(r.action && {
       update: true as const,
       button: r.action === 'retry' ? ('Retry' as const) : ('Update' as const),
@@ -137,8 +137,8 @@ export interface BoardFirmwareView {
   note?: string
 }
 
-/** The note under a board's version (`fwDetail` note), by its sheet row. */
-function boardNote(r: FirmwareRow): string | undefined {
+/** The note under a board's or a Gateway side's version (`fwDetail` note), by its sheet row. */
+function versionNote(r: FirmwareRow): string | undefined {
   switch (r.status) {
     case 'off':
       return r.version ? 'Offline — it can be updated once it reports again.' : undefined
@@ -146,6 +146,8 @@ function boardNote(r: FirmwareRow): string | undefined {
       return `Boards on a different major version than the Gateway don’t work together on the bus.${r.action ? ' Update it to match.' : ''}`
     case 'paused':
       return 'Paused while the Gateway’s cockpit side updates.'
+    case 'not-responding':
+      return 'The Gateway answers, but its cockpit side doesn’t report. Retry the update.'
     // With no image in the release, the chip alone (#177 adds From file…).
     case 'needs-firmware':
     case 'wont-start':
@@ -155,6 +157,13 @@ function boardNote(r: FirmwareRow): string | undefined {
     default:
       return undefined
   }
+}
+
+/** The update button's words. The cockpit side goes to the version its USB side carries (#187). */
+function updateLabel(r: FirmwareRow, target: string | undefined): string {
+  if (r.action === 'retry') return 'Retry the update'
+  if (r.action === 'usb-first') return 'Update the USB side first'
+  return `Update to ${r.to ?? target}`
 }
 
 /** `target`: the release the sheet compares with, for the button. */
@@ -168,14 +177,14 @@ export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): 
       ? undefined
       : chipView(r.status)
   // The row's note first: a board its bootloader holds says why it reads 0.0.0 (main sends no hint).
-  const note = (r && boardNote(r)) ?? fw.hint
+  const note = (r && versionNote(r)) ?? fw.hint
   return {
     installed: fw.installed,
     ...chip,
     noBootloader: !!fw.noBootloader,
     ...(r?.action && {
       button: {
-        label: r.action === 'retry' ? 'Retry the update' : `Update to ${target}`,
+        label: updateLabel(r, target),
         action: r.action
       }
     }),
@@ -183,7 +192,8 @@ export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): 
   }
 }
 
-const BLOCKED: Record<InstallBlock, string> = {
+/** Why nothing can be installed; `none-findable` is said by the line on what was left out. */
+const BLOCKED: Record<Exclude<InstallBlock, 'none-findable'>, string> = {
   link: 'The Gateway isn’t connected — connect it first.',
   'cockpit-silent': 'The cockpit side doesn’t respond — retry the update first.',
   offline: 'Offline — you can install once it reports again.',
@@ -200,6 +210,8 @@ export interface ManualInstallView {
   disabled: boolean
   /** Why it is disabled. */
   why?: string
+  /** Which saved versions aren't listed, and why (the Gateway's USB side). */
+  leftOut?: string
 }
 
 export function manualInstallView(m: ManualInstall): ManualInstallView {
@@ -215,8 +227,49 @@ export function manualInstallView(m: ManualInstall): ManualInstallView {
       disabled: !!c.tooNew
     })),
     disabled: !!m.blocked,
-    ...(m.blocked && { why: BLOCKED[m.blocked] })
+    ...(m.blocked && m.blocked !== 'none-findable' && { why: BLOCKED[m.blocked] }),
+    ...(m.lostUpTo && {
+      leftOut: `Firmware ${m.lostUpTo} and earlier isn’t listed: this client couldn’t find the Gateway afterwards.`
+    })
   }
+}
+
+/** One side's section on the Gateway sheet (#177). */
+export interface GatewaySideView extends Omit<BoardFirmwareView, 'noBootloader'> {
+  /** Absent with no bootloader: only a programmer installs on it. */
+  install?: ManualInstallView
+}
+
+export function gatewaySideView(
+  r: FirmwareRow,
+  install: ManualInstall | undefined,
+  target: string | undefined
+): GatewaySideView {
+  const { noBootloader: _box, ...fw } = boardFirmwareView(
+    { installed: r.version ?? (r.notReported ? 'version not reported' : DASH), row: r },
+    target
+  )
+  const v = install && manualInstallView(install)
+  return {
+    ...fw,
+    ...(r.status === 'manual' && {
+      note: `${NO_BOOTLOADER.charAt(0).toUpperCase()}${NO_BOOTLOADER.slice(1)}.`
+    }),
+    ...(v && {
+      install: {
+        ...v,
+        ...(install.blocked === 'no-image' && {
+          why: 'No saved firmware has an image for this side.'
+        })
+      }
+    })
+  }
+}
+
+/** The Gateway sheet's dot: grey while nothing is known, red while its cockpit side is silent. */
+export function gatewayDot(live: boolean, sheet: FirmwareSheet): string {
+  if (!live) return ''
+  return sheet.rows.some((r) => r.status === 'not-responding') ? 'off' : 'on'
 }
 
 const boards = (n: number) => `${n} board${n === 1 ? '' : 's'}`

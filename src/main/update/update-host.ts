@@ -8,6 +8,7 @@
 // where the failure says, and Close. The USB side's drive watch stays here too: it runs while no
 // update does. As each attempt ends it hands the update history (#177) one entry.
 import type { Emit } from '@shared/app'
+import type { FirmwareStatus } from '@shared/nodes'
 import type { ReleaseTarget } from '@shared/releases'
 import type {
   UpdateCheck,
@@ -43,6 +44,11 @@ export interface UpdateHostDeps {
   release(): ReleaseTarget | undefined
   /** One saved release, picked by hand (#177); undefined: not saved, or too new for this client. */
   saved(version: string): ReleaseTarget | undefined
+  /**
+   * A Gateway side's Firmware sheet status while its *Install version…* offers `version` (#177); else
+   * undefined.
+   */
+  offered(side: 'usb' | 'cockpit', version: string): FirmwareStatus | undefined
   /** Everything the USB side's update needs. */
   usb: UsbSidePorts
   /** Everything the cockpit side's needs (#187), and the boards' (#175); none: neither updates. */
@@ -113,7 +119,7 @@ export class UpdateHost {
       // The uploader answered, or the link's went: a confirm step waiting on it says so.
       publish: (state) => {
         c.publish(state)
-        if (this.open?.phase === 'confirm') this.push()
+        if (this.open?.phase === 'confirm' || this.open?.phase === 'done') this.push()
       }
     })
   }
@@ -148,6 +154,15 @@ export class UpdateHost {
       return
     }
     if (this.open?.phase === 'confirm' || this.open?.phase === 'done') this.push()
+  }
+
+  /**
+   * A roster reply ended (nodes): fresh rows take over from what the last update left behind, and the
+   * done step may now say how the Gateway's sides stand (#177).
+   */
+  rosterCame(): void {
+    if (this.cockpit?.rosterCame()) this.inputsChanged()
+    else if (this.open?.phase === 'done') this.push()
   }
 
   /**
@@ -273,15 +288,21 @@ export class UpdateHost {
       ...(r && !r.ok && o.phase === 'fail' && { failure: r.failure }),
       ...(r && !r.ok && o.phase === 'fail' && r.after && { after: r.after }),
       ...(r?.ok && {
-        done: { reports: r.reports, ...(r.calibration && { calibration: r.calibration }) }
+        done: {
+          reports: r.reports,
+          ...(r.calibration && { calibration: r.calibration }),
+          ...(flow.target.kind === 'usb' &&
+            view.manual &&
+            this.cockpitDiffers() && { cockpitDiffers: true as const })
+        }
       }),
       relayRunning: this.deps.relayRunning()
     }
   }
 
   /**
-   * Open the confirm step for `target` at the release the sheet compares with, or a board's at a
-   * saved version picked by hand (#177). Refused while an update runs, or with no saved release to
+   * Open the confirm step for `target` at the release the sheet compares with, or at a saved
+   * version picked by hand (#177). Refused while an update runs, or with no saved release to
    * install.
    */
   openUpdate(target: UpdateTargetRef, picked?: string): void {
@@ -305,8 +326,13 @@ export class UpdateHost {
   }
 
   private pickedFlow(target: UpdateTargetRef, version: string): UpdateFlow | undefined {
-    if (target.kind !== 'node') return undefined
-    return this.cockpit?.boardFlow(target.nodeId, this.deps.saved(version), true)
+    const saved = () => this.deps.saved(version)
+    if (target.kind === 'node') return this.cockpit?.boardFlow(target.nodeId, saved(), true)
+    const status = this.deps.offered(target.kind, version)
+    if (!status) return undefined
+    return target.kind === 'usb'
+      ? this.usbFlow(saved, { status })
+      : this.cockpit?.flow(saved(), { status })
   }
 
   private flowFor(target: UpdateTargetRef): UpdateFlow | undefined {
@@ -321,12 +347,25 @@ export class UpdateHost {
   }
 
   /**
-   * The USB side's update to the release the sheet compares with: none with nothing saved. No
+   * After a version picked for the USB side: *Install version…* on the cockpit side offers the one the
+   * USB side now carries, so the two differ and that is the way to match them.
+   */
+  private cockpitDiffers(): boolean {
+    const carries = this.cockpit?.carries()
+    return !!carries && !!this.deps.offered('cockpit', carries)
+  }
+
+  /**
+   * The USB side's update to `release` (the one the sheet compares with, or one `picked` by hand,
+   * #177): none with nothing saved. No
    * port, but an update drive is mounted: the Gateway waits in it, and the update starts at the
    * copy (#173 Update step 3).
    */
-  private usbFlow(): UpdateFlow | undefined {
-    const release = this.deps.release()
+  private usbFlow(
+    target = () => this.deps.release(),
+    picked?: { status: FirmwareStatus }
+  ): UpdateFlow | undefined {
+    const release = target()
     if (!release) return undefined
     const inDrive = !this.deps.linkUp() && this.drives > 0
     return new UsbSideUpdate(release.version, this.deps.usb, {
@@ -334,7 +373,8 @@ export class UpdateHost {
       ...(!inDrive && this.usbVersion && { from: this.usbVersion }),
       linkUp: () => this.deps.linkUp(),
       drives: () => this.drives,
-      release: () => this.deps.release(),
+      ...(picked && { picked }),
+      release: target,
       cockpitMajor: () => this.deps.cockpitMajor(),
       flashing: () => this.cockpit?.flashing() === 'yes'
     })

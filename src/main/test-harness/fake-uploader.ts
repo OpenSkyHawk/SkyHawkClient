@@ -119,7 +119,7 @@ export class FakeUploader {
     /** Bytes the Gateway sends to the client. */
     private readonly send: (bytes: Uint8Array) => void,
     /** The cockpit-side image this Gateway firmware carries (#367); none = a build without it. */
-    private readonly bundle?: Uint8Array
+    public bundle?: Uint8Array
   ) {}
 
   /** The USB side lost power: everything the uploader held was in RAM. */

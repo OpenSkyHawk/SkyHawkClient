@@ -16,6 +16,7 @@ import type { LogEventInput } from '@shared/events'
 import { UPL_PROTO, type UplPhaseName } from '@shared/firmware'
 import type { UpdateFailure, UpdateLeft, UpdateRefusal, UpdateStepKey } from '@shared/update'
 import { checkImageFor, type ImageIdentity, type ImageWant } from './firmware-image'
+import { InstallProof } from './install-proof'
 import type { LeftMemory } from './left-behind'
 import type { RunResult, StepReport } from './update-flow'
 import type { UplInfo, UplOutcome, UplStatus } from './uploader/upl-codec'
@@ -120,6 +121,8 @@ export class UploaderRun {
    * but its bootloader, or either. The flow says what it found; each run's result moves it on.
    */
   left: UpdateLeft = 'refused'
+  /** What says this update installed the version found on the target. */
+  readonly proof = new InstallProof()
   /** An attempt in this dialog may have written: a Retry can't say "nothing was written". */
   private wrote = false
   /** The run sent its own UPL_FLASH: what it leaves running is that, not a flash it waited for. */
@@ -144,10 +147,10 @@ export class UploaderRun {
 
   /**
    * A run ended: its result with what it leaves on the board, which the next dialog starts from.
-   * `written`: this run's image is known to have gone in, not only that it may have.
    */
-  leaves(r: RunResult, written = false): RunResult {
+  leaves(r: RunResult): RunResult {
     const result = this.withLeft(r)
+    const { written } = this.proof
     if (this.detached || mayHaveWritten(r)) this.memory?.ended(result, this.left, this.to, written)
     this.sent = false
     return result
@@ -209,13 +212,20 @@ export class UploaderRun {
   }
 
   /**
-   * UPL_FLASH `target`. With no answer to it nor to the UPL_INFO after it (the link went as it was
+   * UPL_FLASH `target`. `before`: the uploader as read just before it, whose kept result is not this
+   * flash's (`settle`). With no answer to it nor to the UPL_INFO after it (the link went as it was
    * sent), whether it started is unknown: the run waits for the Gateway and reads UPL_INFO, as after
    * any loss of contact — it may be flashing.
    * @throws UplRefused: nothing started.
    */
-  async flash(target: number, newNodeId: number, watch: FlashWatch): Promise<FlashEnd> {
+  async flash(
+    target: number,
+    newNodeId: number,
+    before: UplInfo,
+    watch: FlashWatch
+  ): Promise<FlashEnd> {
     this.sent = true
+    watch.keptBefore = outcomeOf(before)
     try {
       const end = await this.uploader.flash(target, newNodeId, watch.status)
       watch.started = true
@@ -271,7 +281,10 @@ export class UploaderRun {
         continue
       }
       // The USB side restarted: its uploader lost the session and the result (RAM only).
-      return info.lastResult === 'NONE' ? { powerCycled: true } : { outcome: outcomeOf(info) }
+      if (info.lastResult === 'NONE') return { powerCycled: true }
+      const outcome = outcomeOf(info)
+      watch.kept(outcome)
+      return { outcome }
     }
   }
 
@@ -291,10 +304,41 @@ export class UploaderRun {
   }
 
   /**
+   * A flash already runs as the run starts; none can be aborted (BUSY). This target's, left when the
+   * client was cut off, is joined: its end is this run's. Another target's is waited out, and so is
+   * this target's when it installs another version (#177): then undefined, and the run starts its
+   * own. `running`: the version the flash left on this target installs; absent: not known.
+   */
+  async joinRunning(
+    target: number,
+    running: string | undefined,
+    flow: { steps(): readonly UpdateStepKey[] },
+    report: StepReport
+  ): Promise<{ end: Settled; watch: FlashWatch } | undefined> {
+    const other = running !== undefined && running !== this.to
+    // Another version's progress isn't this run's: only its notes show.
+    const watch = new FlashWatch(flow, other ? { ...report, step() {}, pct() {} } : report, target)
+    const end = await this.join(target, watch, report)
+    if (!end) return undefined
+    const o = 'outcome' in end ? end.outcome : undefined
+    const ok = o?.result === 'OK'
+    if ('left' in end || (ok && o?.fw === this.to) || (running === this.to && !ok)) {
+      return { end, watch }
+    }
+    // Another version's, or one nothing here knows (started before the client was) that didn't end
+    // on this one: its result isn't this run's.
+    this.waitedOut(end)
+    this.proof.noApp = this.left === 'erased' && (this.proof.noApp || watch.oldAppGone)
+    if (ok) this.proof.ranOther = true
+    report.note?.(undefined)
+    return undefined
+  }
+
+  /**
    * A flash of another version on this run's own target was waited out (#177): what it left there,
    * which this run starts from.
    */
-  waitedOut(s: Settled): void {
+  private waitedOut(s: Settled): void {
     const result = 'outcome' in s ? s.outcome.result : undefined
     if (result === 'NO_RESPONSE' || result === 'NO_BOOTLOADER') return // it never reached the board
     this.left =
@@ -392,6 +436,8 @@ export class FlashWatch {
    * keeps may be an earlier flash's, of the same target too.
    */
   started = false
+  /** The result the uploader kept before this flash was sent; undefined: none was sent, or read. */
+  keptBefore?: UplOutcome
   private pct = 0
   /** The retry the note names (0: none yet), and whether its write is through. */
   private attempt = 0
@@ -407,6 +453,18 @@ export class FlashWatch {
   /** The erase may have happened: seen, or not seen but statuses were missed. */
   get mayBeErased(): boolean {
     return this.erased || this.partial
+  }
+
+  /**
+   * The result the uploader keeps once contact is back. It changes only as a flash ends
+   * (Uploader.cpp finish), so one for this target that it didn't keep before is this flash's: it was
+   * taken. The same one again says nothing.
+   */
+  kept(now: UplOutcome): void {
+    const was = this.keptBefore
+    if (!was || now.target !== this.target) return
+    const same = was.result === now.result && was.target === now.target && was.fw === now.fw
+    if (!same) this.started = true
   }
 
   readonly status = (s: UplStatus): void => {
