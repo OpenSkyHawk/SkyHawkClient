@@ -2,9 +2,9 @@
 // the node lines the Gateway's line tap hands it (`_NODE_STATUS`, `_NODE_TELEM`), the Gateway's
 // own health (it drives GatewayWatch, UD-C), the node mapping (through MappingStore), and the
 // combined node picture it pushes. It rides on the Gateway connection (its `rider`, a gateway
-// LinkRider) and writes the roster request through the connection's write (R2.2b). It also hosts
-// the Cockpit snapshot (R3.2): built from each node push and the link, and pushed with them on
-// `cockpit:snapshot`.
+// LinkRider) and writes its requests (roster, forget) through the connection's write (R2.2b). It
+// also hosts the Cockpit snapshot (R3.2): built from each node push and the link, and pushed with
+// them on `cockpit:snapshot`.
 import type {
   AdoptRequest,
   AdoptSpec,
@@ -72,6 +72,7 @@ import {
   cleanNodeLine,
   NODE_END_MSG,
   NODE_MSG,
+  nodeForgetRequest,
   nodeRosterRequest,
   parseNodeStatus,
   SUPPORTED_NODE_PROTO,
@@ -668,11 +669,24 @@ export class NodeHub implements NodeLineSink {
   /**
    * Remove a board from your cockpit (#93). Offline only (offline-actions.ts canForget): refused
    * while it is online, sends fresh PDU pages, or before the roster says whether it is on the bus.
+   * Then the Gateway is asked to forget it too (#188), so a dead board stops holding its warning.
    */
   forget(nodeId: number, now = Date.now()): NodeMappingResult {
     const refused = this.refusal(canForget(this.offlineSignals(nodeId, now)), 'forgotten')
     if (refused) return refused
-    return this.update((f) => forgetNode(f, this.defaults, nodeId, this.kindOf))
+    const result = this.update((f) => forgetNode(f, this.defaults, nodeId, this.kindOf))
+    if (result.ok) this.requestForget(nodeId)
+    return result
+  }
+
+  /**
+   * Ask PanelBridge to forget a board. Best effort: it sends no ack, so with the link down, or while
+   * the Gateway flashes (it drops the bytes), the forget stays local, with no queue and no retry.
+   * The roster it sends unasked is taken like its boot one, so this is no roster request.
+   */
+  private requestForget(nodeId: number): void {
+    if (!canRequestRoster(this.link.attached, this.link.deviceStatus().state)) return
+    this.link.write(Buffer.from(nodeForgetRequest(nodeId)))
   }
 
   /**

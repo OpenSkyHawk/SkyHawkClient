@@ -6,12 +6,15 @@ import {
   NODE_END_MSG,
   NODE_MSG,
   NodeRoster,
+  nodeForgetRequest,
   nodeRosterRequest,
   olderNodeStatus,
   parseNodeStatus,
   ROSTER_REPLY_MS
 } from './node-status-wire'
 import { nodeFaultTag } from './faults'
+import { encodeExportFrame } from '../gateway'
+import { NODE_STATUS } from '@shared/firmware'
 import type { NodeStatus } from '@shared/nodes'
 import { nodeStatus, statusRow } from '../../test-fixtures/nodes'
 
@@ -125,6 +128,14 @@ describe('nodeRosterRequest', () => {
     expect([...nodeRosterRequest()]).toEqual([
       0x55, 0x55, 0x55, 0x55, 0x00, 0xff, 0x02, 0x00, 0x01, 0x00
     ])
+  })
+})
+
+describe('node-status-wire.forget-request: nodeForgetRequest', () => {
+  it('is the export frame for the synced address, carrying the NODE_ID', () => {
+    expect(nodeForgetRequest(5)).toEqual(encodeExportFrame(NODE_STATUS.forgetAddress, 5))
+    expect([...nodeForgetRequest(63)].slice(-2)).toEqual([63, 0])
+    expect(nodeForgetRequest(1)).not.toEqual(nodeRosterRequest())
   })
 })
 

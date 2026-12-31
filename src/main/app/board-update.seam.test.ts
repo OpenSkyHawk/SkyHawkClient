@@ -30,7 +30,7 @@ const { CAL_TYPE, buildFrame } = await import('../hid/calibration/codec')
 const { buildRelease, FakeGitHub } = await import('../../test-fixtures/releases')
 const { FakeUploader, FAKE_SESSION_IDLE_MS, flashSteps } =
   await import('../test-harness/fake-uploader')
-const { nodeRosterRequest } = await import('../nodes/node-status-wire')
+const { nodeForgetRequest, nodeRosterRequest } = await import('../nodes/node-status-wire')
 const { UPL_TYPE, encodeFlash } = await import('../update/uploader/upl-codec')
 
 const REQUEST = Buffer.from(nodeRosterRequest()).toString('latin1')
@@ -793,6 +793,22 @@ describe('#175 a board updated from the saved release', { timeout: 30_000 }, () 
       expect(fwRow(app, 'usb').action).toBe('update')
     }
   )
+
+  it('forget.while-flashing (#188): local, one frame the Gateway drops, never sent again', async () => {
+    const { app, gw } = await launch({ panel: { present: false } })
+    const frame = Buffer.from(nodeForgetRequest(1))
+    const sent = () => app.serial.written().filter((w) => w.equals(frame)).length
+    await open(app, gw)
+    gw.uploader.stepMs = 1_000
+    const { done } = await start(app, gw)
+    expect(app.invoke(CTRL.nodeMappingForget, 1).ok).toBe(true)
+    expect(snap(app).views.some((v) => v.entry.nodeId === 1)).toBe(false)
+    expect(sent()).toBe(1)
+    await gw.run(14_000, 50)
+    await done
+    expect(update(app), 'the update is undisturbed').toMatchObject({ phase: 'done' })
+    expect(sent(), 'no retry once the flash is over').toBe(1)
+  })
 
   it('board.usb-waits: after a run left cut off, from the reconnect on, before the uploader is read', async () => {
     const { app, gw } = await launch()
