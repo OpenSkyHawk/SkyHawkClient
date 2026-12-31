@@ -32,10 +32,13 @@ const RING_C = 289.03 // 2π × 46, the ring's circumference
 export function Cockpit({
   psuView,
   releaseCard,
+  updateHistory,
   onUpdate = () => {}
 }: {
   psuView: PsuView
   releaseCard?: ReactNode
+  /** A board's update history, for its Settings tab (update, #177). */
+  updateHistory?: (nodeId: number) => ReactNode
   /**
    * A Firmware sheet row's *Update* or *Retry*, by row key and what it opens (the app opens the
    * update dialog, #173, #187). A board's panel offers its row's too (#175).
@@ -264,6 +267,7 @@ export function Cockpit({
             views={views}
             live={live}
             update={boardUpdate(openView.entry.nodeId)}
+            history={updateHistory?.(openView.entry.nodeId)}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />
@@ -276,6 +280,7 @@ export function Cockpit({
             zones={snap.zones}
             live={live}
             update={boardUpdate(openView.entry.nodeId)}
+            history={updateHistory?.(openView.entry.nodeId)}
             onOpen={openBoard}
             onClose={() => setOpen(null)}
           />

@@ -5,7 +5,7 @@
 // #3's and panel group #1's — never while it flashes anything: it drops every request then. The PDU
 // sends its telemetry once a second, except while it is flashed. The test reads only pushes, intents
 // and the bytes on the wire.
-import { readFileSync } from 'node:fs'
+import { chmodSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CTRL } from '@shared/app'
@@ -21,7 +21,7 @@ import {
   type UplResultName
 } from '@shared/firmware'
 import type { FirmwareRow } from '@shared/nodes'
-import type { UpdateState } from '@shared/update'
+import type { UpdateHistory, UpdateState } from '@shared/update'
 import { stampedImage } from '../../test-fixtures/firmware-image'
 import { makeServices, type Services } from '../test-harness/services'
 
@@ -936,4 +936,207 @@ describe('#175 a board updated from the saved release', { timeout: 30_000 }, () 
     mixed.app.invoke(CTRL.updateAck, true)
     expect(update(mixed.app)!.canStart).toBe(true)
   })
+})
+
+describe('#177 the update history, over a board’s update', { timeout: 20_000 }, () => {
+  const FILE = 'firmware-history.json'
+  const ENTRY = {
+    target: PDU,
+    name: 'PDU_Left',
+    from: '0.2.9',
+    to: '0.3.0',
+    source: { kind: 'release', version: '0.3.0' }
+  }
+  const history = (app: Services) => app.invoke(CTRL.updateHistoryGet) as UpdateHistory
+
+  it('history.record: a failure, then its Retry, newest first; kept across a restart', async () => {
+    const { app, gw } = await launch()
+    expect(history(app)).toEqual({ count: 0, boards: {} })
+    await open(app, gw)
+    gw.uploader.next = { steps: [{ phase: 'ENTERING_BOOT' }], result: 'NO_RESPONSE' }
+    await finish(app, gw)
+    const failed = {
+      ...ENTRY,
+      t: expect.any(Number),
+      result: { kind: 'failed', failure: { kind: 'no-response' }, after: 'refused' }
+    }
+    expect(app.lastPush('update:history')).toEqual({
+      count: 1,
+      last: failed,
+      boards: { 3: [failed] }
+    })
+    await finish(app, gw, CTRL.updateRetry)
+    const ok = { ...ENTRY, t: expect.any(Number), result: { kind: 'ok' } }
+    const both = { count: 2, last: ok, boards: { 3: [ok, failed] } }
+    expect(app.lastPush('update:history')).toEqual(both)
+    app.invoke(CTRL.updateClose)
+    expect(app.pushesOf('update:history')).toHaveLength(2)
+
+    const file = app.files.json(FILE)
+    const again = makeServices({ paths: { files: { [FILE]: file } } })
+    expect(history(again)).toEqual(both)
+    // Its launch reads the saved releases (real I/O): over before the test ends, or it runs on into
+    // the next one's app.
+    await vi.waitFor(() => expect(again.lastPush('releases:state')?.check.kind).toBe('offline'))
+  })
+
+  it('history.record: a board its bootloader holds is recorded by that state, not its old version', async () => {
+    const { app, gw } = await launch({ pdu: { bootState: BOOT_STATE.APP_INVALID } })
+    await open(app, gw)
+    await finish(app, gw)
+    const { from: _from, ...entry } = ENTRY
+    expect(history(app).last).toEqual({
+      ...entry,
+      t: expect.any(Number),
+      fromState: 'needs-firmware',
+      result: { kind: 'ok' }
+    })
+  })
+
+  /** Close, and open again at once: the roster hasn't answered since. */
+  async function reopen(app: Services, gw: Gw) {
+    gw.roster(false)
+    app.invoke(CTRL.updateClose)
+    await open(app, gw)
+  }
+  const NO_ANSWER = { steps: [{ phase: 'ENTERING_BOOT' as const }], result: 'NO_RESPONSE' as const }
+
+  it('history.reopened: after a failed write, a new dialog never claims the old version', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    gw.roster(false)
+    await finish(app, gw)
+    for (let n = 0; n < 2; n++) {
+      await reopen(app, gw)
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'needs-firmware' })
+      expect(update(app)!.from).toBeUndefined()
+      gw.uploader.next = NO_ANSWER
+      await finish(app, gw)
+      expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'erased' })
+      const last = history(app).last!
+      expect(last).toMatchObject({ fromState: 'needs-firmware', result: { after: 'erased' } })
+      expect(last.from).toBeUndefined()
+    }
+    // The board's row is back: it says so itself, and once it runs an app again, that.
+    gw.roster(true)
+    app.invoke(CTRL.updateClose)
+    await gw.run(6_000, 100)
+    await open(app, gw)
+    expect(update(app)).toMatchObject({ fromState: 'needs-firmware' })
+    app.invoke(CTRL.updateClose)
+  })
+
+  it('history.reopened: a fresh row takes over from what the last attempt left', async () => {
+    const { app, gw, sim } = await launch()
+    await open(app, gw)
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    sim.pdu = board('0.2.8') // put back by other means
+    await gw.run(6_000, 100)
+    await open(app, gw)
+    expect(update(app)).toMatchObject({ from: '0.2.8' })
+    gw.uploader.next = NO_ANSWER
+    await finish(app, gw)
+    expect(history(app).last).toMatchObject({ from: '0.2.8', result: { after: 'refused' } })
+  })
+
+  it('history.reopened: after an OK, from the version it reported, not its old row’s', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.roster(false)
+    await finish(app, gw)
+    await reopen(app, gw)
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+  })
+
+  it('history.reopened: after a run left cut off, its version isn’t known', async () => {
+    const { app, gw, sim } = await launch()
+    await open(app, gw)
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    gw.unplug()
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    // Whole rosters come again, the board's row still from the update: not what it runs.
+    sim.pdu = board('0.2.9', { bootState: NODE_BOOT_STATE.UPDATING })
+    gw.uploader.powerCycle()
+    gw.plug()
+    await gw.run(12_000, 100)
+    await open(app, gw)
+    expect(update(app)!.phase).toBe('confirm')
+    expect(update(app)!.from).toBeUndefined()
+    expect(update(app)!.fromState).toBeUndefined()
+  })
+
+  it('history.record: closed while cut off → once, its result not seen', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    gw.uploader.stepMs = 3_000
+    const { done } = await start(app, gw)
+    gw.unplug()
+    await gw.run(6_000, 100)
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.plug()
+    await gw.run(40_000, 100) // the Gateway finishes; nothing more is recorded
+    expect(history(app)).toMatchObject({
+      count: 1,
+      last: { ...ENTRY, result: { kind: 'not-seen' } }
+    })
+  })
+
+  it('history.record: the app quits mid-flash → its result not seen', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    await start(app, gw)
+    app.quit()
+    expect(app.files.json(FILE)).toMatchObject({
+      entries: [{ ...ENTRY, result: { kind: 'not-seen' } }]
+    })
+  })
+
+  it('history.clear-survives: Clear deletes the saved releases, not the history', async () => {
+    const { app, gw } = await launch()
+    await open(app, gw)
+    await finish(app, gw)
+    app.invoke(CTRL.updateClose)
+    const before = app.files.text(FILE)
+    await app.invoke(CTRL.releasesClear)
+    await vi.waitFor(() => expect(app.lastPush('releases:state')?.cached).toEqual([]))
+    expect(app.files.text(FILE)).toBe(before)
+    expect(history(app).count).toBe(1)
+  })
+
+  it.skipIf(process.getuid?.() === 0 || process.platform === 'win32')(
+    'history.write-fails: one warn row, the update unaffected, the entries kept',
+    async () => {
+      const { app, gw } = await launch()
+      await open(app, gw)
+      chmodSync(app.files.dir, 0o500) // read-only <userData>
+      try {
+        gw.uploader.next = { steps: [{ phase: 'ENTERING_BOOT' }], result: 'NO_RESPONSE' }
+        await finish(app, gw)
+        await finish(app, gw, CTRL.updateRetry)
+        expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
+        const rows = app.invoke(CTRL.eventsGet).filter((e) => e.name === FILE)
+        expect(rows).toEqual([
+          expect.objectContaining({
+            severity: 'warn',
+            detail: expect.stringMatching(
+              /^firmware-history\.json could not be saved \(permission denied/
+            )
+          })
+        ])
+        expect(history(app).count).toBe(2)
+        expect(app.files.text(FILE)).toBeUndefined()
+      } finally {
+        chmodSync(app.files.dir, 0o700)
+      }
+    }
+  )
 })

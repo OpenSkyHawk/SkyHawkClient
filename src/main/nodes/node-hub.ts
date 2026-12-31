@@ -200,6 +200,9 @@ export class NodeHub implements NodeLineSink {
   private readonly probeUsbSide?: () => Promise<boolean>
   /** An update of the cockpit side runs (#187): the roster holds. */
   private cockpitUpdating = false
+  private readonly rosterCbs = new Set<() => void>()
+  /** A roster reply ended since the last tick. */
+  private rosterEnded = false
   private readonly errorCbs = new Set<(tag: string, message: string) => void>()
   private readonly defaults = registryDefaults(NODE_NAMES)
   private telemPushedAt = 0
@@ -263,6 +266,12 @@ export class NodeHub implements NodeLineSink {
     return () => this.errorCbs.delete(cb)
   }
 
+  /** A roster reply ended, and what it said is out: the pushes that follow from it went first. */
+  onRoster(cb: () => void): Unsubscribe {
+    this.rosterCbs.add(cb)
+    return () => this.rosterCbs.delete(cb)
+  }
+
   // ── the link's moments (gateway LinkRider) ────────────────────────────────
 
   /** NodeHub's part of the Gateway connection's moments. AppServices rides it after HID. */
@@ -300,6 +309,10 @@ export class NodeHub implements NodeLineSink {
         this.modelDirty = true
         this.link.pushGatewayHealth(this.gateway.status())
         this.cockpit.linkChanged()
+      }
+      if (this.rosterEnded) {
+        this.rosterEnded = false
+        for (const cb of this.rosterCbs) cb()
       }
     }
   }
@@ -377,6 +390,11 @@ export class NodeHub implements NodeLineSink {
   /** A whole roster has come to a request sent at `t` or later. */
   wholeRosterSince(t: number): boolean {
     return !this.cockpitSilent && this.roster.wholeSince(t)
+  }
+
+  /** The Gateway's cockpit side is not responding, judged by requests sent at `t` or later. */
+  cockpitSilentSince(t: number): boolean {
+    return this.gateway.cockpitSilentSince(t)
   }
 
   /**
@@ -505,6 +523,7 @@ export class NodeHub implements NodeLineSink {
       }
       this.statusLine(identifier, line, t)
       this.gatewayLine(identifier, arg, line, t)
+      if (identifier === NODE_END_MSG) this.rosterEnded = true
       return true
     }
     if (identifier === NODE_TELEM_MSG) {

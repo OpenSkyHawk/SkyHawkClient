@@ -2,7 +2,7 @@
 // time, no Close while it runs, Retry from where the failure says.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReleaseTarget } from '@shared/releases'
-import type { UpdateState } from '@shared/update'
+import type { UpdateHistoryEntry, UpdateState } from '@shared/update'
 import { UpdateHost } from './update-host'
 import type { UsbSidePorts } from './usb-side-update'
 
@@ -28,6 +28,7 @@ function host(
   let mounted: string | undefined
   const others = [...(opts.strays ?? [])]
   const drives: number[] = []
+  const recorded: Omit<UpdateHistoryEntry, 't'>[] = []
   const ref: { h?: UpdateHost } = {}
   const usb: UsbSidePorts = {
     link: {
@@ -60,20 +61,95 @@ function host(
     now: () => Date.now(),
     timing: { calMs: 0 }
   }
-  const h = (ref.h = new UpdateHost((_c, p) => void pushes.push(p), {
+  const h = (ref.h = new UpdateHost((_c, p) => void pushes.push(p as UpdateState | null), {
     relayRunning: () => inputs.relay,
     linkUp: () => inputs.link,
     gatewayPresent: () => Promise.resolve(inputs.link || inputs.present),
     cockpitMajor: () => opts.cockpit,
     release: () => ('release' in opts ? opts.release : release()),
     usb,
+    record: (e) => recorded.push(e),
     drivesChanged: (n) => drives.push(n)
   }))
-  return { h, pushes, inputs, drives, others, last: () => pushes.at(-1) }
+  return { h, pushes, inputs, drives, others, recorded, last: () => pushes.at(-1) }
 }
 
 beforeEach(() => void vi.useFakeTimers())
 afterEach(() => void vi.useRealTimers())
+
+describe('UpdateHost: each attempt goes to the update history once (#177)', () => {
+  const USB = {
+    target: { kind: 'usb' },
+    name: 'Gateway · USB side',
+    to: '1.0.1',
+    source: { kind: 'release', version: '1.0.1' }
+  }
+
+  it('a failure and its Retry are an entry each; opening and closing add none', async () => {
+    const { h, recorded } = host({ drive: false })
+    h.usbFirmware({ major: 1, minor: 0, patch: 0 })
+    h.openUpdate({ kind: 'usb' })
+    h.close()
+    h.openUpdate({ kind: 'usb' })
+    for (const run of [h.start(), undefined]) {
+      const going = run ?? h.retry()
+      await vi.advanceTimersByTimeAsync(11_000)
+      await going
+    }
+    h.close()
+    h.shutdown()
+    const failed = {
+      ...USB,
+      from: '1.0.0',
+      result: { kind: 'failed', failure: { kind: 'no-drive' } }
+    }
+    expect(recorded).toEqual([failed, failed])
+  })
+
+  it('from its update drive: that state, no version', async () => {
+    const { h, recorded } = host({ link: false, strays: ['/Volumes/RPI-RP2'] })
+    h.inputsChanged()
+    await vi.advanceTimersByTimeAsync(0)
+    h.openUpdate({ kind: 'usb' })
+    const run = h.start()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await run
+    expect(recorded).toEqual([{ ...USB, inDrive: true, result: { kind: 'ok' } }])
+  })
+
+  it('a Retry after the wrong version starts from the one it reported', async () => {
+    const { h, recorded } = host()
+    h.usbFirmware({ major: 1, minor: 0, patch: 0 })
+    h.openUpdate({ kind: 'usb' })
+    const run = h.start()
+    await vi.advanceTimersByTimeAsync(500)
+    h.usbFirmware({ major: 0, minor: 9, patch: 0 }) // it comes back on something else
+    await vi.advanceTimersByTimeAsync(5_000)
+    await run
+    const again = h.retry()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await again
+    expect(recorded).toEqual([
+      {
+        ...USB,
+        from: '1.0.0',
+        result: { kind: 'failed', failure: { kind: 'wrong-version', reported: '0.9.0' } }
+      },
+      { ...USB, from: '0.9.0', result: { kind: 'ok' } }
+    ])
+  })
+
+  it('the app quits mid-run: once, its result not seen', async () => {
+    const { h, recorded } = host({ drive: false })
+    h.openUpdate({ kind: 'usb' })
+    const run = h.start()
+    await vi.advanceTimersByTimeAsync(1_000)
+    h.shutdown()
+    await vi.advanceTimersByTimeAsync(11_000)
+    await run
+    expect(recorded).toEqual([{ ...USB, result: { kind: 'not-seen' } }])
+  })
+})
 
 describe('UpdateHost (#173)', () => {
   it('opens on the confirm step: from the HELLO version to the saved release, every check listed', () => {

@@ -189,6 +189,21 @@ describe('#173 the Gateway USB side, updated from the saved release', { timeout:
       done: { reports: '0.3.0', calibration: 'restored' },
       relayRunning: false
     })
+    // The history (#177) keeps it.
+    expect(app.lastPush('update:history')).toMatchObject({
+      count: 1,
+      boards: {
+        usb: [
+          {
+            name: 'Gateway · USB side',
+            from: '0.2.0',
+            to: '0.3.0',
+            source: { kind: 'release', version: '0.3.0' },
+            result: { kind: 'ok' }
+          }
+        ]
+      }
+    })
     expect(gw.sim.commits).toBe(1)
     expect(gw.sim.axis0).toEqual(AXIS0)
     const rows = (await app.invoke(CTRL.eventsGet)).filter(

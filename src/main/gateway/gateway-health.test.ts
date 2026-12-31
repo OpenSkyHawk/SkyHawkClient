@@ -587,4 +587,19 @@ describe('#187 whose silence: the cockpit side’s, or the whole Gateway’s', (
     old.tick(T + 60_000)
     expect(old.status()?.kind).not.toBe('not-responding')
   })
+
+  it('a request sent in the quiet time doesn’t count towards a verdict after it (#177)', () => {
+    const w = silent(true)
+    w.cockpitSide({ uploader: true, quiet: true })
+    w.asked(T + 1_000) // the poll goes on
+    w.cockpitSide({ uploader: true, quiet: false }) // before the next tick
+    w.asked(T + 3_000)
+    w.tick(T + 1_000 + GATEWAY_NO_ANSWER_MS)
+    expect(w.takeProbe()).toBe(false)
+    w.tick(T + 3_000 + GATEWAY_NO_ANSWER_MS)
+    expect(w.takeProbe()).toBe(true)
+    w.probed(true, T + 3_010 + GATEWAY_NO_ANSWER_MS)
+    expect(w.cockpitSilentSince(T + 3_000)).toBe(true)
+    expect(w.cockpitSilentSince(T + 3_001)).toBe(false)
+  })
 })

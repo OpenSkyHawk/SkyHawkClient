@@ -256,6 +256,21 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     const runs = app.pushesOf('update:state').filter((s) => s?.phase === 'run')
     expect(runs.find((s) => s!.note)!.note).toEqual({ kind: 'paused' })
     expect(runs.some((s) => s!.steps.some((st) => st.key === 'write' && st.pct === 100))).toBe(true)
+    // The history (#177) keeps it.
+    expect(app.lastPush('update:history')).toMatchObject({
+      count: 1,
+      boards: {
+        cockpit: [
+          {
+            name: 'Gateway · cockpit side',
+            from: '0.2.9',
+            to: '0.3.0',
+            source: { kind: 'release', version: '0.3.0' },
+            result: { kind: 'ok' }
+          }
+        ]
+      }
+    })
     // The row reads the new version on the next roster.
     await gw.run(6_000, 100)
     expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'ok', version: '0.3.0' })
@@ -369,6 +384,20 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     await runUpdate(app, gw)
     expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
     expect(sim.bridge).toBe('0.3.0')
+    expect(app.lastPush('update:history')).toMatchObject({
+      count: 1,
+      boards: {
+        cockpit: [
+          {
+            name: 'Gateway · cockpit side',
+            fromState: 'not-responding',
+            to: '0.3.0',
+            source: { kind: 'release', version: '0.3.0' },
+            result: { kind: 'ok' }
+          }
+        ]
+      }
+    })
     await gw.run(6_000, 100)
     expect(health(app)?.kind).not.toBe('not-responding')
     expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'ok' })
@@ -433,6 +462,160 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     const written = pct.filter((p) => p >= 0)
     expect(written).toEqual([...written].sort((a, b) => a - b))
     expect(update(app)?.phase).toBe('done')
+  })
+
+  it('history.reopened (#177): after a failed write, a new dialog never claims the old version', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    gw.uploader.next = { steps: flashSteps(BLOCKS).slice(0, 6), result: 'WRITE_FAILED' }
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    gw.roster(false) // it sits in its bootloader: nobody answers the roster
+    await runUpdate(app, gw)
+    expect(update(app)).toMatchObject({ failure: { kind: 'write-failed' }, after: 'erased' })
+    // At once, while its old row still stands, and after its silence reads as not responding.
+    for (const wait of [0, 8_000, 5_000]) {
+      app.invoke(CTRL.updateClose)
+      await gw.run(wait, 100)
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'not-responding' })
+      gw.uploader.next = { steps: [{ phase: 'ENTERING_BOOT' }], result: 'NO_RESPONSE' }
+      await runUpdate(app, gw)
+      expect(update(app)).toMatchObject({ failure: { kind: 'no-response' }, after: 'erased' })
+      const last = app.lastPush('update:history')!.last!
+      expect(last).toMatchObject({ fromState: 'not-responding', result: { after: 'erased' } })
+      expect(last.from).toBeUndefined()
+    }
+    // Updated, its row still to come: it runs what it reported.
+    app.invoke(CTRL.updateClose)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    await runUpdate(app, gw)
+    expect(update(app)?.phase).toBe('done')
+    app.invoke(CTRL.updateClose)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+  })
+
+  describe('history.reopened (#177): it ran after the last attempt, then stopped responding', () => {
+    const NO_ANSWER = {
+      steps: [{ phase: 'ENTERING_BOOT' as const }],
+      result: 'NO_RESPONSE' as const
+    }
+    /** The sheet says so; so must its dialog, and the history of a Retry nobody answers. */
+    async function saysNotResponding(app: Services, gw: ReturnType<typeof gateway>) {
+      expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'not-responding', action: 'retry' })
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', fromState: 'not-responding' })
+      expect(update(app)!.from).toBeUndefined()
+      gw.uploader.next = NO_ANSWER
+      await runUpdate(app, gw)
+      const last = app.lastPush('update:history')!.last!
+      expect(last).toMatchObject({
+        fromState: 'not-responding',
+        result: { kind: 'failed', failure: { kind: 'no-response' } }
+      })
+      expect(last.from).toBeUndefined()
+    }
+    async function updated(wrongVersion: boolean, silent = false) {
+      const r = await launch({ bridge: '0.2.9' })
+      if (silent) r.gw.roster(false)
+      if (wrongVersion) {
+        r.gw.uploader.next = { result: 'VERSION_MISMATCH', reports: '0.2.8' }
+      }
+      r.app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      await runUpdate(r.app, r.gw)
+      expect(update(r.app)).toMatchObject(
+        wrongVersion
+          ? { phase: 'fail', failure: { kind: 'wrong-version', reported: '0.2.8' } }
+          : { phase: 'done' }
+      )
+      return r
+    }
+
+    for (const wrongVersion of [false, true]) {
+      const after = wrongVersion ? 'a wrong version' : 'an OK'
+
+      it(`after 60 s of normal running, following ${after}`, async () => {
+        const { app, gw } = await updated(wrongVersion)
+        app.invoke(CTRL.updateClose)
+        await gw.run(60_000, 100)
+        gw.roster(false)
+        await gw.run(30_000, 100)
+        await saysNotResponding(app, gw)
+      })
+
+      it(`straight after ${after}, before any roster`, async () => {
+        const { app, gw } = await updated(wrongVersion, true)
+        app.invoke(CTRL.updateClose)
+        await gw.run(45_000, 100)
+        await saysNotResponding(app, gw)
+      })
+    }
+
+    it('a verdict from before a successful retry doesn’t count; one judged after it does', async () => {
+      const { app, gw } = await launch({ bridge: null })
+      await gw.run(12_000, 100)
+      gw.roster(false)
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ fromState: 'not-responding' })
+      await runUpdate(app, gw)
+      expect(update(app)?.phase).toBe('done')
+      app.invoke(CTRL.updateClose)
+      expect(health(app)?.kind).toBe('not-responding') // the old verdict still stands
+      app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+      expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+      expect(update(app)!.fromState).toBeUndefined()
+      app.invoke(CTRL.updateClose)
+      await gw.run(30_000, 100) // it never reported after all
+      await saysNotResponding(app, gw)
+    })
+  })
+
+  it('history.reopened (#177): opened before the first roster after a cut-off close, it follows the row', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    gw.uploader.stepMs = 500
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    const done = app.invoke(CTRL.updateStart)
+    await gw.run(1_000)
+    gw.unplug()
+    await gw.run(10_000, 100) // it finishes meanwhile
+    app.invoke(CTRL.updateClose)
+    await gw.run(100)
+    await done
+    gw.roster(false)
+    gw.plug()
+    await gw.run(3_000)
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    expect(update(app)).toMatchObject({ phase: 'confirm' })
+    expect(update(app)!.from).toBeUndefined()
+    gw.roster(true)
+    await gw.run(8_000)
+    expect(fwRow(app, 'cockpit')).toMatchObject({ version: '0.3.0' })
+    expect(update(app)).toMatchObject({ phase: 'confirm', from: '0.3.0' })
+    await runUpdate(app, gw, 8_000)
+    expect(update(app)).toMatchObject({ phase: 'done', from: '0.3.0' })
+    expect(app.lastPush('update:history')!.last).toMatchObject({
+      from: '0.3.0',
+      result: { kind: 'ok' }
+    })
+  })
+
+  it('history.record (#177): "from" is what it ran before, though its row changes during the run', async () => {
+    const { app, gw } = await launch({ bridge: '0.2.9' })
+    app.invoke(CTRL.updateOpen, { kind: 'cockpit' })
+    gw.uploader.stepMs = 1_000
+    const done = app.invoke(CTRL.updateStart)
+    await gw.run(9_500)
+    expect(update(app)?.phase).toBe('run')
+    app.serial.receive(row(0, 3, '0.3.0') + row(1, 1, '0.3.0') + '_NODE_STATUS_END 2\n')
+    await gw.run(500)
+    // The row did change under the run.
+    expect(app.lastPush('device:status')?.gateway?.firmware?.version).toMatchObject({ minor: 3 })
+    await gw.run(3_000)
+    await done
+    expect(update(app)).toMatchObject({ phase: 'done', from: '0.2.9' })
+    expect(app.lastPush('update:history')!.last).toMatchObject({
+      from: '0.2.9',
+      result: { kind: 'ok' }
+    })
   })
 
   it('bridge.write-failed: Retry re-sends UPL_FLASH 0 with no staging', async () => {

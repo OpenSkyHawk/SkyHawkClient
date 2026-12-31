@@ -1,10 +1,12 @@
 // update's intents: the update dialog's actions (#173). app/ipc.ts registers them.
 import type { IpcRegistrar } from '@shared/app'
 import { UPDATE_CTRL, type UpdateTargetRef } from '@shared/update'
+import type { UpdateHistoryLog } from './update-history'
 import type { UpdateHost } from './update-host'
 
 export interface UpdateIpcDeps {
   update: UpdateHost
+  history: UpdateHistoryLog
 }
 
 export function registerUpdateIpc(ipc: IpcRegistrar, deps: UpdateIpcDeps): void {
@@ -16,4 +18,5 @@ export function registerUpdateIpc(ipc: IpcRegistrar, deps: UpdateIpcDeps): void 
   ipc.handle(UPDATE_CTRL.updateStart, () => update.start())
   ipc.handle(UPDATE_CTRL.updateRetry, () => update.retry())
   ipc.handle(UPDATE_CTRL.updateClose, () => update.close())
+  ipc.handle(UPDATE_CTRL.updateHistoryGet, () => deps.history.view())
 }

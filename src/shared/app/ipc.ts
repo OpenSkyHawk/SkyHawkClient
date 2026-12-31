@@ -68,6 +68,7 @@ import {
 import {
   UPDATE_CTRL,
   UPDATE_PUSH,
+  type UpdateHistory,
   type UpdatePushChannels,
   type UpdateState,
   type UpdateTargetRef
@@ -379,4 +380,6 @@ export interface SkyhawkApi {
   updateRetry(): Promise<void>
   /** Close the dialog; refused while the update runs. */
   updateClose(): Promise<void>
+  /** The update history (#177); `update:history` carries it after each new entry. */
+  getUpdateHistory(): Promise<UpdateHistory>
 }

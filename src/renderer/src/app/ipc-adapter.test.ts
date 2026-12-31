@@ -114,6 +114,7 @@ function fakeApi() {
     getReleases: () => Promise.resolve(RELEASES_STATE_DEFAULT),
     // The firmware update dialog (`update:get`, #173): none open.
     getUpdate: () => Promise.resolve(null),
+    getUpdateHistory: () => Promise.resolve({ count: 0, boards: {} }),
     getHidAvailability: () => Promise.resolve({ axes: [0, 1], hats: [], buttons: [] }),
     setConfig: (patch: unknown) => Promise.resolve(patch),
     editConfig: (edit: unknown) => Promise.resolve(edit),

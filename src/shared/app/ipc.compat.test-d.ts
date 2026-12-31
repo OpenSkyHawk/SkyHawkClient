@@ -160,6 +160,11 @@
 // `UpdateCheck` gained `cockpit-side` and `flashing`, `after` gained `unknown`; `UpdateFailure` gained `needs-firmware` and `wont-start`. Board rows of
 // `FirmwareSheet` now carry `action`, and `CockpitSnapshot` gained the optional `boardUpdating`.
 //
+// #177 PR 1 (the update history): the push `update:history` (IPC.updateHistory) → `UpdateHistory`
+// was added — the count, the newest entry and each board's newest ones, pushed after each new entry
+// — with one intent, `update:history-get` (getUpdateHistory, the renderer's pull on load). No other
+// channel, intent or method changed.
+//
 // Type-only: never imported, never run, not matched by vitest (`*.test.ts`) or the build.
 import type { Mutate, StoreApi } from 'zustand/vanilla'
 import type {} from 'zustand/middleware' // registers the subscribeWithSelector store mutator
@@ -216,7 +221,7 @@ import type {
 } from '../nodes/ipc'
 import type { LogEvent } from '../events/ipc'
 import type { ReleasesState } from '../releases/ipc'
-import type { UpdateState, UpdateTargetRef } from '../update/ipc'
+import type { UpdateHistory, UpdateState, UpdateTargetRef } from '../update/ipc'
 
 /** Exact type equality (mutual assignability is not enough: it misses optional/readonly drift). */
 type Equal<X, Y> =
@@ -268,6 +273,7 @@ interface OldPushChannels {
   'config:backups': BackupList
   'releases:state': ReleasesState
   'update:state': UpdateState | null
+  'update:history': UpdateHistory
 }
 
 type OldPushChannel = keyof OldPushChannels
@@ -290,6 +296,7 @@ interface OldIPC {
   readonly configBackups: 'config:backups'
   readonly releasesState: 'releases:state'
   readonly updateState: 'update:state'
+  readonly updateHistory: 'update:history'
 }
 
 interface OldCTRL {
@@ -349,6 +356,7 @@ interface OldCTRL {
   readonly updateStart: 'update:start'
   readonly updateRetry: 'update:retry'
   readonly updateClose: 'update:close'
+  readonly updateHistoryGet: 'update:history-get'
 }
 
 interface OldSkyhawkApi {
@@ -413,6 +421,7 @@ interface OldSkyhawkApi {
   updateStart(): Promise<void>
   updateRetry(): Promise<void>
   updateClose(): Promise<void>
+  getUpdateHistory(): Promise<UpdateHistory>
 }
 
 /** R3.4c: one `push:batch` message — main's pushes of one turn, in order. */

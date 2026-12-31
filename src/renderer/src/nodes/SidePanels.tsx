@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { DASH, voltsValue } from '@shared/format'
 import {
   CONSOLE_OPTIONS,
@@ -331,6 +331,8 @@ export function NodePanel(props: {
   zones: ZoneChoices
   live: boolean
   update: BoardUpdateProps
+  /** Its update history (#177), for the Settings tab; a board with no bootloader has none. */
+  history?: ReactNode
   /** Open another board (Powered by), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
@@ -454,6 +456,7 @@ export function NodePanel(props: {
               the plan; picking a console clears it, so you pick its PDU.
             </div>
           </div>
+          {!panel.firmware.noBootloader && props.history}
           <BoardFooter e={e} actions={panel.actions} call={call} onSave={save} />
         </>
       )}
@@ -470,6 +473,8 @@ export function PduPanel(props: {
   views: NodeView[]
   live: boolean
   update: BoardUpdateProps
+  /** Its update history (#177), for the Settings tab; a board with no bootloader has none. */
+  history?: ReactNode
   /** Open another board (Feeds), where main routes it (D6). */
   onOpen: (nodeId: number) => void
   onClose: () => void
@@ -607,6 +612,7 @@ export function PduPanel(props: {
               it powers, with it on the plan.
             </div>
           </div>
+          {!panel.firmware.noBootloader && props.history}
           <BoardFooter e={e} actions={panel.actions} call={call} onSave={save} />
         </>
       )}

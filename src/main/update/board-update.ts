@@ -14,6 +14,7 @@ import { BOOT_STATE, NODE_BOOT_STATE, NODE_KINDS, UPL_PROTO, UPL_TARGET } from '
 import type { ReleaseTarget } from '@shared/releases'
 import type { UpdateCheck, UpdateMajors, UpdateState, UpdateStepKey } from '@shared/update'
 import { parseIdentity } from './firmware-image'
+import type { LeftMemory } from './left-behind'
 import type { FlowView, RunResult, StepReport, UpdateFlow } from './update-flow'
 import { failed, FlashWatch, UploaderRun, type ReadImage, type Settled } from './uploader-run'
 import { UplRefused, type FlashEnd, type UploaderClient } from './uploader/uploader-client'
@@ -96,6 +97,8 @@ export interface BoardOpen {
   nodeId: number
   board: UpdatableBoard
   release: ReleaseTarget
+  /** What the last attempt left on it (CockpitSide owns it); `board` already says so. */
+  memory: LeftMemory
   /** The USB side answered UPL_INFO this connect. */
   uploader: () => boolean
   /** It was asked this connect, and answered nothing: no uploader. */
@@ -132,7 +135,7 @@ export class BoardUpdate implements UpdateFlow {
     this.name = open.board.name
     this.to = open.release.version
     this.timing = { ...TIMING, ...timing }
-    this.session = new UploaderRun(uploader, ports, this.timing)
+    this.session = new UploaderRun(uploader, ports, this.timing, open.memory)
     if (open.board.boot) this.session.left = 'erased'
   }
 

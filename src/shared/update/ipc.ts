@@ -243,15 +243,62 @@ export interface UpdateState {
   relayRunning: boolean
 }
 
+// ── the update history (#177) ───────────────────────────────────────────────
+
+/** Where the image came from: a saved release, or the user's own file. */
+export type UpdateSource = { kind: 'release'; version: string } | { kind: 'file'; name: string }
+
+/** How an attempt ended. `not-seen`: the client left it running, so nobody read its result. */
+export type UpdateHistoryResult =
+  | { kind: 'ok' }
+  /** `after`: what it left on the board, as the dialog's (`UpdateState.after`). */
+  | { kind: 'failed'; failure: UpdateFailure; after?: UpdateLeft }
+  | { kind: 'not-seen' }
+
+/**
+ * One attempt this computer ran, as it ended: a Retry is an entry of its own. `from`, `fromState`
+ * and `inDrive` are the dialog's: what the board ran, or the state shown in place of a version.
+ */
+export interface UpdateHistoryEntry extends Pick<UpdateState, 'from' | 'fromState' | 'inDrive'> {
+  /** When it ended. */
+  t: number
+  target: UpdateTargetRef
+  /** The board's name then. */
+  name: string
+  to: string
+  source: UpdateSource
+  result: UpdateHistoryResult
+  /** The NODE_ID the board moved to, when the update changed it. */
+  newNodeId?: number
+}
+
+/** `update:history`: what the views show of the history. */
+export interface UpdateHistory {
+  /** Every entry kept. */
+  count: number
+  /** The newest one. */
+  last?: UpdateHistoryEntry
+  /**
+   * Each board's newest entries, newest first, by `usb`, `cockpit` or NODE_ID. An update that
+   * changed a board's NODE_ID is under both.
+   */
+  boards: Record<string, UpdateHistoryEntry[]>
+}
+
+export const UPDATE_HISTORY_EMPTY: UpdateHistory = { count: 0, boards: {} }
+
 /** This topic's main -> renderer pushes; shared/app assembles them into `PushChannels`. */
 export interface UpdatePushChannels {
   /** The update dialog after every change; null when no update is open. */
   'update:state': UpdateState | null
+  /** The update history after each new entry (#177). */
+  'update:history': UpdateHistory
 }
 
 /** Push channel names (main -> renderer). */
 export const UPDATE_PUSH = {
-  updateState: 'update:state'
+  updateState: 'update:state',
+  updateHistory: 'update:history'
 } as const
 
 /** Intent channel names (renderer -> main, invoke/response). */
@@ -266,5 +313,7 @@ export const UPDATE_CTRL = {
   /** Run again from where the failure said it safely can. */
   updateRetry: 'update:retry',
   /** Close the dialog (not while it runs). */
-  updateClose: 'update:close'
+  updateClose: 'update:close',
+  /** The update history: a reloaded renderer's pull. */
+  updateHistoryGet: 'update:history-get'
 } as const

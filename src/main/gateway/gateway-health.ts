@@ -361,6 +361,10 @@ export class GatewayWatch {
   private probing = false
   /** The USB side answers, its cockpit side sends nothing: the cockpit side is not responding. */
   private cockpitSilent = false
+  /** When the oldest request behind that verdict went out; a standing one is judged again. */
+  private silentFrom?: number
+  /** The same for the probe now out. */
+  private probeFrom?: number
   /**
    * The last recovery each Gateway got an Events row for, by USB serial ('' for one that reports
    * none). Held for this app run only, never on disk, and kept through reset(): a reconnect to the
@@ -381,6 +385,8 @@ export class GatewayWatch {
     this.probeDue = false
     this.probing = false
     this.cockpitSilent = false
+    this.silentFrom = undefined
+    this.probeFrom = undefined
     this.current = undefined
     this.changed = true
   }
@@ -391,9 +397,10 @@ export class GatewayWatch {
    * it returns to its app): then the clock is paused, as during a calibration exchange.
    */
   cockpitSide(s: { uploader: boolean; quiet: boolean }): void {
+    // As it ends too: a request sent in the quiet says nothing about after it.
+    if (s.quiet || this.quiet) this.askedAt = undefined
     this.uploader = s.uploader
     this.quiet = s.quiet
-    if (s.quiet) this.askedAt = undefined
   }
 
   /** True once when the roster went silent and the uploader is to be asked who is (`probed`). */
@@ -401,6 +408,7 @@ export class GatewayWatch {
     if (!this.probeDue) return false
     this.probeDue = false
     this.probing = true
+    this.probeFrom = this.askedAt
     return true
   }
 
@@ -415,6 +423,7 @@ export class GatewayWatch {
     if (this.quiet) return []
     if (usbAnswers) {
       this.cockpitSilent = true
+      this.silentFrom = this.probeFrom
       return this.update('device: the Gateway answers; its cockpit side sends no status', now)
     }
     if (!this.answeredOnce) {
@@ -455,6 +464,7 @@ export class GatewayWatch {
     if (!this.noAnswer && !this.cockpitSilent) return []
     this.noAnswer = false
     this.cockpitSilent = false
+    this.silentFrom = undefined
     return this.update(raw, now)
   }
 
@@ -486,6 +496,7 @@ export class GatewayWatch {
   tick(now: number, paused = false): LogEventInput[] {
     if (paused || this.quiet) this.askedAt = undefined
     const silent = this.askedAt !== undefined && now - this.askedAt >= GATEWAY_NO_ANSWER_MS
+    if (this.cockpitSilent && silent) this.silentFrom = this.askedAt
     if (this.noAnswer || this.cockpitSilent || !silent) return []
     // With an uploader to ask, the silence is judged by asking it (#187): whose is it?
     if (this.uploader) {
@@ -505,6 +516,14 @@ export class GatewayWatch {
       this.changed = true
     } else if (!newRecovery) return []
     return gatewayEvents(prev, next, this.row, raw, now, newRecovery)
+  }
+
+  /**
+   * The cockpit side is not responding, judged by requests sent at `t` or later (#177): a verdict
+   * from before an update says nothing about the cockpit side after it.
+   */
+  cockpitSilentSince(t: number): boolean {
+    return this.cockpitSilent && this.silentFrom !== undefined && this.silentFrom >= t
   }
 
   status(): GatewayStatus | undefined {
