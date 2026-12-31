@@ -117,7 +117,7 @@ import {
 } from '@shared/app'
 import type { LogEvent } from '@shared/events'
 import { RELEASES_STATE_DEFAULT, type ReleasesState } from '@shared/releases'
-import type { UpdateState } from '@shared/update'
+import { UPDATE_HISTORY_EMPTY, type UpdateHistory, type UpdateState } from '@shared/update'
 
 /** What main knows right now. Every field is optional: absent = main's state at launch. */
 export interface Scenario {
@@ -139,6 +139,8 @@ export interface Scenario {
   releases?: ReleasesState
   /** The firmware update dialog (`update:state`; `getUpdate` answers it too), #173. */
   update?: UpdateState | null
+  /** The update history (`update:history`; `getUpdateHistory` answers it too), #177. */
+  history?: UpdateHistory
   /**
    * The Firmware sheet's inputs (#173), into the Cockpit snapshot host; not pushed: the USB side's
    * HELLO_ACK release and the newest saved release (releases' `target()`).
@@ -237,6 +239,7 @@ const PUSHES: { [K in keyof Scenario]?: PushChannel | null } = {
   events: 'events:batch',
   releases: 'releases:state',
   update: 'update:state',
+  history: 'update:history',
   firmware: null,
   cal: null,
   hid: 'hid:report',
@@ -342,6 +345,7 @@ export function installSkyhawkMock(): SkyhawkMock {
     updateStart: vi.fn(() => resolve(undefined)),
     updateRetry: vi.fn(() => resolve(undefined)),
     updateClose: vi.fn(() => resolve(undefined)),
+    getUpdateHistory: vi.fn(() => resolve(state.history ?? UPDATE_HISTORY_EMPTY)),
     // An applied import: main's settings are what it answered, and its forms start over from them.
     applyConfigImport: after(
       vi.fn<SkyhawkApi['applyConfigImport']>(() => resolve({ ok: false as const, error: 'mock' })),

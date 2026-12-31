@@ -6,11 +6,13 @@
 // its cockpit side, #187, and the boards, #175); the host owns what every update shares:
 // the relay check, *I understand*, one update at a time, the phase and the progress, Retry from
 // where the failure says, and Close. The USB side's drive watch stays here too: it runs while no
-// update does.
+// update does. As each attempt ends it hands the update history (#177) one entry.
 import type { Emit } from '@shared/app'
 import type { ReleaseTarget } from '@shared/releases'
 import type {
   UpdateCheck,
+  UpdateHistoryEntry,
+  UpdateHistoryResult,
   UpdateNote,
   UpdatePushChannels,
   UpdateState,
@@ -43,6 +45,8 @@ export interface UpdateHostDeps {
   usb: UsbSidePorts
   /** Everything the cockpit side's needs (#187), and the boards' (#175); none: neither updates. */
   cockpit?: CockpitSideDeps
+  /** One attempt ended: the update history's entry (#177). */
+  record(entry: Omit<UpdateHistoryEntry, 't'>): void
   /** Update drives mounted while the link is down changed (the Firmware sheet's row, NodeHub). */
   drivesChanged?(count: number): void
 }
@@ -68,6 +72,10 @@ export class UpdateHost {
     /** Where Retry starts. */
     retryFrom: number
     result?: RunResult
+    /** The version an attempt in this dialog left it running: a wrong one, not the target. */
+    runs?: string
+    /** The attempt running, as the history records it once it ends. */
+    attempt?: Omit<UpdateHistoryEntry, 't' | 'result'>
   }
   /** Update drives mounted while the link is down, as last looked for. */
   private drives = 0
@@ -125,7 +133,17 @@ export class UpdateHost {
     if (this.open?.phase === 'confirm' || this.open?.phase === 'done') this.push()
   }
 
-  /** App quit: the drive watch stops. */
+  /**
+   * App quit. An attempt still running is recorded with its result not seen: the Gateway may finish
+   * a board on its own.
+   */
+  shutdown(): void {
+    if (this.open?.phase === 'run') this.record({ kind: 'not-seen' })
+    this.open = undefined
+    this.dispose()
+  }
+
+  /** The drive watch stops. */
   dispose(): void {
     if (this.watch) clearInterval(this.watch)
     this.watch = undefined
@@ -329,6 +347,7 @@ export class UpdateHost {
     if (!o) return
     if (o.phase === 'run') {
       if (!o.flow.detachable?.()) return
+      this.record({ kind: 'not-seen' })
       o.flow.detach?.()
       this.open = undefined
       this.cockpit?.leftRunning()
@@ -347,6 +366,7 @@ export class UpdateHost {
   private async run(from: number): Promise<void> {
     const o = this.open!
     Object.assign(o, { phase: 'run', at: from, pct: 0, note: undefined, result: undefined })
+    o.attempt = this.attempt()
     this.watchDrives() // the run looks for its own drive
     this.push()
     const result = await o.flow.run(from, {
@@ -371,14 +391,38 @@ export class UpdateHost {
     o.result = result
     if (result.ok) {
       o.phase = 'done'
+      this.record({ kind: 'ok' })
       o.at = o.flow.steps().length - 1
     } else {
       o.phase = 'fail'
       o.at = result.at
       o.retryFrom = result.retryFrom
+      const { failure, after } = result
+      this.record({ kind: 'failed', failure, ...(after && { after }) })
+      if (failure.kind === 'wrong-version' && failure.reported) o.runs = failure.reported
     }
     this.watchDrives()
     this.push()
+  }
+
+  /** The attempt starting now, for the history: read before the run changes what the board reports. */
+  private attempt(): Omit<UpdateHistoryEntry, 't' | 'result'> {
+    const { flow, runs } = this.open!
+    const { from, fromState, inDrive } = flow.view()
+    return {
+      target: flow.target,
+      name: flow.name,
+      ...(runs
+        ? { from: runs }
+        : { ...(from && { from }), ...(fromState && { fromState }), ...(inDrive && { inDrive }) }),
+      to: flow.to,
+      source: { kind: 'release', version: flow.to }
+    }
+  }
+
+  private record(result: UpdateHistoryResult): void {
+    const attempt = this.open?.attempt
+    if (attempt) this.deps.record({ ...attempt, result })
   }
 
   private push(): void {

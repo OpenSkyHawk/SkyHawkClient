@@ -61,6 +61,7 @@ export function initBridge(): (() => void) | void {
   void api.getReleases().then((r) => releasesFromMain.state(r))
   // So does an update in progress (#173): the dialog comes back over the reloaded page.
   void api.getUpdate().then((u) => updateFromMain.state(u))
+  void api.getUpdateHistory().then((h) => updateFromMain.history(h))
 
   // Rehydrate from the live session: a dev reload resets the renderer but the
   // main-process session keeps running, so the UI must not assume "stopped".
@@ -87,7 +88,8 @@ export function initBridge(): (() => void) | void {
     api.on('events:batch', (rows) => eventsFromMain.batch(rows)),
     api.on('log:batch', (rows) => dcsFromMain.logBatch(rows)),
     api.on('releases:state', (r) => releasesFromMain.state(r)),
-    api.on('update:state', (u) => updateFromMain.state(u))
+    api.on('update:state', (u) => updateFromMain.state(u)),
+    api.on('update:history', (h) => updateFromMain.history(h))
   ]
 
   return () => {

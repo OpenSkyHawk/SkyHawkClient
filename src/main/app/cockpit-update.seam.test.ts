@@ -256,6 +256,21 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     const runs = app.pushesOf('update:state').filter((s) => s?.phase === 'run')
     expect(runs.find((s) => s!.note)!.note).toEqual({ kind: 'paused' })
     expect(runs.some((s) => s!.steps.some((st) => st.key === 'write' && st.pct === 100))).toBe(true)
+    // The history (#177) keeps it.
+    expect(app.lastPush('update:history')).toMatchObject({
+      count: 1,
+      boards: {
+        cockpit: [
+          {
+            name: 'Gateway · cockpit side',
+            from: '0.2.9',
+            to: '0.3.0',
+            source: { kind: 'release', version: '0.3.0' },
+            result: { kind: 'ok' }
+          }
+        ]
+      }
+    })
     // The row reads the new version on the next roster.
     await gw.run(6_000, 100)
     expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'ok', version: '0.3.0' })
@@ -369,6 +384,20 @@ describe('#187 the Gateway cockpit side, updated through its uploader', { timeou
     await runUpdate(app, gw)
     expect(update(app)).toMatchObject({ phase: 'done', done: { reports: '0.3.0' } })
     expect(sim.bridge).toBe('0.3.0')
+    expect(app.lastPush('update:history')).toMatchObject({
+      count: 1,
+      boards: {
+        cockpit: [
+          {
+            name: 'Gateway · cockpit side',
+            fromState: 'not-responding',
+            to: '0.3.0',
+            source: { kind: 'release', version: '0.3.0' },
+            result: { kind: 'ok' }
+          }
+        ]
+      }
+    })
     await gw.run(6_000, 100)
     expect(health(app)?.kind).not.toBe('not-responding')
     expect(fwRow(app, 'cockpit')).toMatchObject({ status: 'ok' })

@@ -340,7 +340,8 @@ function launch(opts: ServicesOptions) {
     [CTRL.updateAck]: (on: boolean) => services.update.ack(on),
     [CTRL.updateStart]: () => services.update.start(),
     [CTRL.updateRetry]: () => services.update.retry(),
-    [CTRL.updateClose]: () => services.update.close()
+    [CTRL.updateClose]: () => services.update.close(),
+    [CTRL.updateHistoryGet]: () => services.updateHistory.view()
   }
   type Intents = typeof intents
 

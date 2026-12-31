@@ -220,9 +220,9 @@ const CLS = { waiting: '', on: 'up__p--on', done: 'up__p--done', bad: 'up__p--ba
  * The failure box's title and text, and the footer under it: the failure's own, else what the run
  * left behind (`after`).
  */
-function failView(
+export function failView(
   f: UpdateFailure,
-  { to, after, target }: UpdateState
+  { to, after, target }: Pick<UpdateState, 'to' | 'after' | 'target'>
 ): { title: string; text: string; foot: string } {
   const node = target.kind === 'node'
   const left = after ? leftText(after, node) : ''
@@ -428,6 +428,12 @@ const FROM_STATE: Record<NonNullable<UpdateState['fromState']>, { text: string; 
   'wont-start': { text: 'won’t start', chip: BOOT_CHIP['wont-start'] }
 }
 
+/** What the board ran before the update: its version, or the state shown in place of one. */
+export function fromText(s: Pick<UpdateState, 'from' | 'fromState' | 'inDrive'>): string {
+  if (s.inDrive) return 'in its update drive'
+  return s.fromState ? FROM_STATE[s.fromState].text : (s.from ?? 'version not reported')
+}
+
 /** The board's chip on the confirm step: its Firmware sheet row's. */
 function boardChip(s: UpdateState): { chip: string; chipCls: string } {
   if (s.inDrive) return { chip: 'IN UPDATE DRIVE', chipCls: 'vchip--warn' }
@@ -467,11 +473,7 @@ export interface UpdateView {
 }
 
 export function updateView(s: UpdateState): UpdateView {
-  const from = s.inDrive
-    ? 'in its update drive'
-    : s.fromState
-      ? FROM_STATE[s.fromState].text
-      : (s.from ?? 'version not reported')
+  const from = fromText(s)
   const source = s.bundle ? 'carried by the USB side' : `firmware ${s.to}`
   const sub = `${from} → ${s.to} · ${source}`
   const failed = s.phase === 'fail' && s.failure ? failView(s.failure, s) : undefined

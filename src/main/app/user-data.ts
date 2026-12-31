@@ -35,7 +35,9 @@ export function storePaths(userData: () => string) {
     /** The saved firmware releases, a folder per version (#192). */
     firmwareDir: (): string => join(userData(), 'firmware'),
     /** The last firmware release check that reached GitHub (#192). */
-    releaseCheckFile: (): string => join(userData(), 'release-check.json')
+    releaseCheckFile: (): string => join(userData(), 'release-check.json'),
+    /** Every update this computer ran (#177): outside `firmware`, so *Clear* leaves it. */
+    firmwareHistoryFile: (): string => join(userData(), 'firmware-history.json')
   }
 }
 
@@ -43,13 +45,14 @@ export type StorePaths = ReturnType<typeof storePaths>
 
 /**
  * The <userData> files other topics reach through a port, each under the JSON store's one set
- * of rules: satisfies nodes' MappingFileIO, hid/calibration's CacheFileIO and releases'
- * CheckFileIO. config.json is config's own, so settings-service builds its file itself.
+ * of rules: satisfies nodes' MappingFileIO, hid/calibration's CacheFileIO, releases' CheckFileIO
+ * and update's HistoryFileIO. config.json is config's own, so settings-service builds its file itself.
  */
 export function storeFiles(paths: StorePaths) {
   return {
     mappingFile: jsonFile(() => paths.nodeMappingFile()),
     cacheFile: jsonFile(() => paths.calibrationCacheFile()),
-    releaseCheckFile: jsonFile(() => paths.releaseCheckFile())
+    releaseCheckFile: jsonFile(() => paths.releaseCheckFile()),
+    historyFile: jsonFile(() => paths.firmwareHistoryFile())
   }
 }

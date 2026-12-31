@@ -82,7 +82,8 @@ const IPC_ORDER = [
   'update:ack',
   'update:start',
   'update:retry',
-  'update:close'
+  'update:close',
+  'update:history-get'
 ] as const satisfies readonly CtrlChannel[]
 
 /** IPC_ORDER's type when it lists every channel; otherwise the channels it leaves out. */
@@ -122,7 +123,7 @@ export function registerIpc(ipcMain: IpcRegistrar, deps: IpcDeps): void {
   registerCalibrationIpc(ipc, { calibration: services.calibration })
   registerEventsIpc(ipc, { journal: services.journal, dialogs })
   registerReleasesIpc(ipc, { releases: services.releases })
-  registerUpdateIpc(ipc, { update: services.update })
+  registerUpdateIpc(ipc, { update: services.update, history: services.updateHistory })
 
   ipc.handle(APP_CTRL.relayStatus, () => {
     // A renderer's first pull on (re)load: a calibration view from before it went with the old

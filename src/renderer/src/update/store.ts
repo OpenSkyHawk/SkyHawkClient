@@ -1,13 +1,21 @@
-// The firmware update dialog as main pushes it (`update:state`, #173), and its intents. Main runs
+// The firmware update dialog as main pushes it (`update:state`, #173), its intents, and the update
+// history (`update:history`, #177). Main runs
 // the update and decides every state; the dialog only words it. The IPC adapter binds the intents
 // and delivers the pushes.
 import { create } from 'zustand'
 import type { SkyhawkApi } from '@shared/app'
-import type { UpdateState, UpdateTargetRef } from '@shared/update'
+import {
+  UPDATE_HISTORY_EMPTY,
+  type UpdateHistory,
+  type UpdateState,
+  type UpdateTargetRef
+} from '@shared/update'
 
 export interface UpdateStoreState {
   /** What main pushed last; null while no update is open. */
   update: UpdateState | null
+  /** The updates this computer ran (#177). */
+  history: UpdateHistory
   openUpdate: (target: UpdateTargetRef) => void
   ackUpdate: (on: boolean) => void
   startUpdate: () => void
@@ -25,6 +33,7 @@ export function bindUpdate(skyhawk: () => SkyhawkApi | undefined): void {
 
 export const useUpdateStore = create<UpdateStoreState>(() => ({
   update: null,
+  history: UPDATE_HISTORY_EMPTY,
   openUpdate: (target) => void api()?.updateOpen(target),
   ackUpdate: (on) => void api()?.updateAck(on),
   startUpdate: () => void api()?.updateStart(),
@@ -35,5 +44,7 @@ export const useUpdateStore = create<UpdateStoreState>(() => ({
 /** What main sends this slice; the IPC adapter calls each as its push or pull lands. */
 export const updateFromMain = {
   /** `update:state`, and `update:get`'s answer. */
-  state: (update: UpdateState | null): void => useUpdateStore.setState({ update })
+  state: (update: UpdateState | null): void => useUpdateStore.setState({ update }),
+  /** `update:history`, and `update:history-get`'s answer. */
+  history: (history: UpdateHistory): void => useUpdateStore.setState({ history })
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { join, resolve } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { storePaths, userDataOverride, USER_DATA_ENV, type UserDataInputs } from './user-data'
 
 const repo = resolve('/work/SkyHawkClient')
@@ -47,6 +47,12 @@ describe('storePaths', () => {
     expect(paths.configFile()).toBe(join(dir, 'config.json'))
     expect(paths.calibrationCacheFile()).toBe(join(dir, 'calibration-cache.json'))
     expect(paths.nodeMappingFile()).toBe(join(dir, 'node-mapping.json'))
+  })
+
+  it('keeps the update history outside the saved releases, which Clear deletes (#177)', () => {
+    const paths = storePaths(() => resolve('/u'))
+    expect(paths.firmwareHistoryFile()).toBe(join(resolve('/u'), 'firmware-history.json'))
+    expect(paths.firmwareHistoryFile().startsWith(paths.firmwareDir() + sep)).toBe(false)
   })
 
   it('resolves <userData> at each use, as app.getPath did', () => {

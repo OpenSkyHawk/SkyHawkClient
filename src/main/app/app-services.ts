@@ -27,7 +27,7 @@ import { HidService } from '../hid'
 import { HidCalibrationService } from '../hid/calibration'
 import { NodeHub, NodeRoster } from '../nodes'
 import { Releases } from '../releases'
-import { uf2Drive, UpdateHost } from '../update'
+import { uf2Drive, UpdateHistoryLog, UpdateHost } from '../update'
 import { debugLog, setDebugEnabled } from './debug-log'
 import { uploaderLink } from './uploader-link'
 import { storeFiles, storePaths, type StorePaths } from './user-data'
@@ -57,6 +57,8 @@ export class AppServices {
   readonly releases: Releases
   /** The firmware update the client runs, one at a time, and its dialog (#173). */
   readonly update: UpdateHost
+  /** Every firmware update this computer ran (#177). */
+  readonly updateHistory: UpdateHistoryLog
   /** The relay's network end: the link to DCS-BIOS. */
   private readonly dcs: DcsConnection
   /** The Log tab's stream rows and their flush. */
@@ -68,7 +70,7 @@ export class AppServices {
    * the same way, for callers that build an AppServices on its own.
    */
   constructor(emit: Emit, paths: StorePaths = storePaths(() => app.getPath('userData'))) {
-    const { mappingFile, cacheFile, releaseCheckFile } = storeFiles(paths)
+    const { mappingFile, cacheFile, releaseCheckFile, historyFile } = storeFiles(paths)
     // The event log first (no constructor here has a side effect): the three <userData> files
     // report their problems to it (#136).
     this.journal = new EventJournal(emit, debugLog)
@@ -116,6 +118,11 @@ export class AppServices {
       events: this.journal,
       newerThanClient,
       log: debugLog
+    })
+    this.updateHistory = new UpdateHistoryLog(emit, {
+      file: historyFile,
+      events: this.journal,
+      now: () => Date.now()
     })
     // The Gateway USB side's update (#173): every outside thing it needs, from its owner.
     this.update = new UpdateHost(emit, {
@@ -170,6 +177,7 @@ export class AppServices {
         now: () => Date.now(),
         log: debugLog
       },
+      record: (entry) => this.updateHistory.record(entry),
       // A Gateway waiting in its update drive shows on the Firmware sheet (#173).
       drivesChanged: (count) => this.nodes.gatewayUsbDrives(count)
     })
@@ -295,7 +303,7 @@ export class AppServices {
     this.connection.shutdown()
     this.streamLog.close()
     this.nodes.dispose()
-    this.update.dispose()
+    this.update.shutdown()
   }
 
   /**
