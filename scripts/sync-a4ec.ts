@@ -35,6 +35,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { format } from 'prettier'
+import { nodeStatusAddresses } from './node-status-addresses'
 
 const PIN = {
   repo: process.env.OPENSKYHAWK_REPO_URL ?? 'https://github.com/OpenSkyhawk/OpenSkyhawk.git',
@@ -598,7 +599,7 @@ function genNodeStatus(header: string): string {
     return m[1]!
   }
   const protoVersion = num(/#define\s+NODE_STATUS_PROTO_VERSION\s+(\d+)/, 'PROTO_VERSION')
-  const reqAddress = num(/#define\s+NODE_STATUS_REQ_ADDR\s+(0x[0-9A-Fa-f]+)/, 'REQ_ADDR')
+  const { reqAddress, forgetAddress } = nodeStatusAddresses(header)
   const msgName = str(/#define\s+NODE_STATUS_MSG_NAME\s+"([^"]+)"/, 'MSG_NAME')
   const endMsgName = str(/#define\s+NODE_STATUS_END_MSG_NAME\s+"([^"]+)"/, 'END_MSG_NAME')
 
@@ -659,6 +660,8 @@ function genNodeStatus(header: string): string {
 export const NODE_STATUS = {
   protoVersion: ${protoVersion},
   reqAddress: ${hex(reqAddress)},
+  /** Write a NODE_ID here and the bridge forgets that node, if it is dead (OpenSkyhawk#384). */
+  forgetAddress: ${hex(forgetAddress)},
   msgName: ${q(msgName)},
   endMsgName: ${q(endMsgName)}
 } as const

@@ -118,9 +118,14 @@ export function nodeRosterRequest(): Uint8Array {
   return encodeExportFrame(NODE_REQ_ADDR, 1)
 }
 
+/** A DCS-BIOS export frame that asks PanelBridge to forget a node; it ignores a live one (#188). */
+export function nodeForgetRequest(nodeId: number): Uint8Array {
+  return encodeExportFrame(NODE_STATUS.forgetAddress, nodeId)
+}
+
 /**
- * A roster request can go out — the poll, its re-ask, and the seed on connect: a port is held and
- * the link is up. NodeHub's guard.
+ * A request to PanelBridge can go out — the roster poll, its re-ask, the seed on connect, and a
+ * forget: a port is held and the link is up. NodeHub's guard.
  */
 export function canRequestRoster(attached: boolean, state: DeviceState): boolean {
   return attached && isLinkUp(state)

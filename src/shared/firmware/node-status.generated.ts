@@ -10,6 +10,8 @@
 export const NODE_STATUS = {
   protoVersion: 4,
   reqAddress: 0xff00,
+  /** Write a NODE_ID here and the bridge forgets that node, if it is dead (OpenSkyhawk#384). */
+  forgetAddress: 0xff04,
   msgName: '_NODE_STATUS',
   endMsgName: '_NODE_STATUS_END'
 } as const
