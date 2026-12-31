@@ -71,8 +71,11 @@ export class CockpitSide {
   private settleTimer?: ReturnType<typeof setTimeout>
   /** The Gateway flashes something no run here follows: looked at again until it ends. */
   private elsewhere?: ReturnType<typeof setTimeout>
-  /** A run was closed with its flash running: of what, on what. Until a read says it ended. */
-  private left?: { target: number; to: string }
+  /**
+   * A run was closed with a flash running, until a read says it ended: `flash` is what it installs
+   * and where; absent for one nothing here started, which that run only waited for.
+   */
+  private left?: { flash?: { target: number; to: string } }
   private last = ''
   /** What the last attempt left on each target, until its row says it. */
   private readonly leftBehind: LeftBehinds
@@ -172,14 +175,16 @@ export class CockpitSide {
    * A run closed while cut off, its flash left to the Gateway. With the link still up no connect
    * will read the uploader again, so it is looked at from here. `own`: the run had sent its own
    * flash. One that only waited for an earlier flash leaves that one running: what it installs
-   * stays as it was known.
+   * stays as it was known, or not known.
    */
   leftRunning(own: boolean): void {
     if (own) {
-      this.left = this.board
+      const flash = this.board
         ? { target: this.board.nodeId, to: this.board.to }
         : this.updating && { target: UPL_TARGET.bridge, to: this.updating.to }
+      this.left = { ...(flash && { flash }) }
     }
+    this.left ??= {}
     this.updating = undefined
     this.board = undefined
     if (this.deps.linkUp()) this.lookElsewhere(undefined, 1)
@@ -266,7 +271,10 @@ export class CockpitSide {
         release,
         picked,
         memory,
-        leftFlash: () => (this.left?.target === nodeId ? this.left.to : undefined),
+        leftFlash: () => {
+          const flash = this.left?.flash
+          return flash?.target === nodeId ? flash.to : undefined
+        },
         uploader: () => !!this.info,
         noUploader: () => this.info === null
       },
