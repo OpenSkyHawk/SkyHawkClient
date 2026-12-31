@@ -50,6 +50,10 @@ export function manualInstall(v: NodeView, i: ManualInstallInputs): ManualInstal
     : []
   const blocked =
     blockedBy(v, i) ??
-    (!withImage.length ? 'no-image' : !versions.length ? 'only-installed' : undefined)
+    (!withImage.length
+      ? 'no-image'
+      : versions.every((c) => c.tooNew)
+        ? 'only-installed'
+        : undefined)
   return { versions, ...(blocked && { blocked }) }
 }

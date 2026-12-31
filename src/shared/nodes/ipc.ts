@@ -741,7 +741,7 @@ export type InstallBlock =
   | 'updating'
   /** No saved release has an image for it. */
   | 'no-image'
-  /** The version it runs is the only one saved with an image for it. */
+  /** No other version is saved for it than the one left out, or only ones too new for this client. */
   | 'only-installed'
 
 /**

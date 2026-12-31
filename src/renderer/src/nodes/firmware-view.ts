@@ -183,14 +183,15 @@ export function boardFirmwareView(fw: BoardPanel['firmware'], target?: string): 
   }
 }
 
-const BLOCKED: Record<Exclude<InstallBlock, 'only-installed'>, string> = {
+const BLOCKED: Record<InstallBlock, string> = {
   link: 'The Gateway isn’t connected — connect it first.',
   'cockpit-silent': 'The cockpit side doesn’t respond — retry the update first.',
   offline: 'Offline — you can install once it reports again.',
   'not-reported': 'It hasn’t reported its firmware version yet, so nothing can be installed.',
   updating: 'An update is running — wait for it to finish.',
   // #177 adds *From file…*, the way out for a board no release has an image for.
-  'no-image': 'No saved firmware has an image for this board.'
+  'no-image': 'No saved firmware has an image for this board.',
+  'only-installed': 'No other version is saved on this computer.'
 }
 
 /** A board's Settings › Firmware · manual install as drawn (#177). */
@@ -214,7 +215,7 @@ export function manualInstallView(m: ManualInstall): ManualInstallView {
       disabled: !!c.tooNew
     })),
     disabled: !!m.blocked,
-    ...(m.blocked && m.blocked !== 'only-installed' && { why: BLOCKED[m.blocked] })
+    ...(m.blocked && { why: BLOCKED[m.blocked] })
   }
 }
 

@@ -105,12 +105,15 @@ describe('T46 Install version… on a board (#177)', () => {
     expect(sheet.queryByText('Firmware · manual install')).toBeNull()
   })
 
-  it('the version it runs is the only one saved: disabled', async () => {
-    const only = { ...saved, versions: saved.versions.slice(0, 1) }
+  it.each([
+    ['nothing else', saved.versions.slice(0, 1)],
+    ['only one that needs a newer client', [saved.versions[0]!, saved.versions[2]!]]
+  ])('saved besides the version it runs: %s → disabled, and why', async (_n, versions) => {
     const { sheet } = await settingsTab(/PDU_Left/, /PDU_Left/, {
-      firmware: { release: savedRelease('1.0.1'), saved: only }
+      firmware: { release: savedRelease('1.0.1'), saved: { ...saved, versions } }
     })
     expect(list(sheet)).toBeDisabled()
+    expect(sheet.getByText('No other version is saved on this computer.')).toBeInTheDocument()
   })
 
   it('Install another version… closes the dialog and opens the board’s Settings tab', async () => {

@@ -73,5 +73,9 @@ describe('manual install (#177)', () => {
   it('only the version it runs is saved: blocked, and not for want of an image', () => {
     const only = { ...saved(), versions: [{ version: '1.0.1', latest: true as const }] }
     expect(at(view(), { saved: only })).toEqual({ versions: [], blocked: 'only-installed' })
+    // One that needs a newer client is still listed, but can't be installed either.
+    const tooNew = { version: '2.0.0', tooNew: true as const }
+    const both = { ...only, versions: [...only.versions, tooNew] }
+    expect(at(view(), { saved: both })).toEqual({ versions: [tooNew], blocked: 'only-installed' })
   })
 })
